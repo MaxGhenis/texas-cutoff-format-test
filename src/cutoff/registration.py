@@ -9,15 +9,19 @@ since the stamp and every file added to the registered folders, with the deviati
 it holds the file's path and the first twelve characters of its new SHA-256 (or, for a file that is
 gone, the path and the word "removed"), so a record for one change does not cover the next.
 
-The proof binds the list: an OpenTimestamps proof opens with the SHA-256 of the file it stamps
-(`stamped_digest`), and every check here fails a list whose hash differs from it. So nobody can edit
-or rewrite the list after the stamp without the checks saying so.
+The local check parses the OpenTimestamps proof and compares its SHA-256 to the list
+(`stamped_digest`). Calendar and Bitcoin verification are separate.
 """
 
 from __future__ import annotations
 
 import hashlib
 import subprocess
+
+from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAttestation
+from opentimestamps.core.op import OpSHA256
+from opentimestamps.core.serialize import BytesDeserializationContext, DeserializationError
+from opentimestamps.core.timestamp import DetachedTimestampFile
 
 from . import paths
 
@@ -27,7 +31,6 @@ REGISTRATION = paths.ROOT / "prereg" / "registration"
 SCOPE = ("README.md", "pyproject.toml", "uv.lock", "outputs/power.md", ".github/workflows/ci.yml", "briefs/", "design/",
          "src/", "scripts/", "tests/")  # fmt: skip
 AFTER_THE_STAMP = ("design/replicates.json",)
-OTS_MAGIC = b"\x00OpenTimestamps\x00\x00Proof\x00\xbf\x89\xe2\xe8\x84\xe8\x92\x94"
 # What a dispatch needs unchanged since the stamp: the stimulus and the tables that name it.
 STIMULUS = ("briefs/grid.md", "briefs/alone.md", "briefs/told.md", "design/prompts.csv", "design/contexts.csv",
             "design/files.json", "design/sandbox.json")  # fmt: skip
@@ -64,17 +67,18 @@ def scope() -> list[str]:
 
 
 def stamped_digest() -> str | None:
-    """The SHA-256 that the OpenTimestamps proof commits to, read from the proof's own header: the
-    magic bytes, a version byte, the hash operation (08 for SHA-256) and the digest. None when the
-    proof is missing or does not open that way."""
-    proof = REGISTRATION / "SHA256SUMS.ots"
-    if not proof.exists():
+    """The digest in a well-formed SHA-256 proof with a calendar or Bitcoin attestation."""
+    try:
+        data = (REGISTRATION / "SHA256SUMS.ots").read_bytes()
+        proof = DetachedTimestampFile.deserialize(BytesDeserializationContext(data))
+    except (OSError, DeserializationError):
         return None
-    data = proof.read_bytes()
-    head = len(OTS_MAGIC)
-    if not data.startswith(OTS_MAGIC) or len(data) < head + 34 or data[head + 1] != 0x08:
+    if not isinstance(proof.file_hash_op, OpSHA256) or not any(
+        isinstance(attestation, (PendingAttestation, BitcoinBlockHeaderAttestation))
+        for _, attestation in proof.timestamp.all_attestations()
+    ):
         return None
-    return data[head + 2 : head + 34].hex()
+    return proof.file_digest.hex()
 
 
 def stamp_problems() -> list[str]:
@@ -185,7 +189,7 @@ def describe(ch: dict) -> list[str]:
             return ["Registration: the proof stands without its list (prereg/registration/SHA256SUMS is missing)."]
         return ["Registration: none found (prereg/registration/SHA256SUMS is missing)."]
     if ch["stamped"]:
-        lines = ["Registration: stamped, and the list matches its proof."]
+        lines = ["Registration: the list matches its OpenTimestamps proof (checked offline)."]
     else:
         lines = ["Registration: NOT STAMPED: " + "; ".join(ch.get("stamp_problems") or ["no proof"]) + "."]
     if not ch["changed"]:

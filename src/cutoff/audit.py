@@ -150,19 +150,19 @@ def _same_folder(a, b) -> bool:
     return bool(a) and bool(b) and os.path.realpath(str(a)) == os.path.realpath(str(b))
 
 
-def sent_prompt(sent: str, registered: str) -> dict:
+def sent_prompt(sent: str | bytes, registered: str | bytes) -> dict:
     """Whether the prompt as sent matches the registered prompt, and what, if anything, came before it.
 
     Every registered prompt opens with Subfleet's headless marker, so Subfleet adds no note of its own
     and the two must match byte for byte, line feeds included. `lead_chars` and `lead_sha256` record
     any text ahead of a prompt that otherwise ends with the registered one, which fails the check."""
-    s, r = sent, registered
-    ends = s.endswith(r)
-    lead = s[: len(s) - len(r)] if ends else ""
+    s = sent.encode() if isinstance(sent, str) else sent
+    r = registered.encode() if isinstance(registered, str) else registered
+    lead = s[: len(s) - len(r)] if s.endswith(r) else b""
     return {
         "ok": s == r,
-        "lead_chars": len(lead),
-        "lead_sha256": hashlib.sha256(lead.encode()).hexdigest() if ends and lead else None,
+        "lead_chars": len(lead.decode(errors="replace")),
+        "lead_sha256": hashlib.sha256(lead).hexdigest() if lead else None,
     }
 
 
@@ -171,7 +171,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
     evs = events(stream)
     argv = _normal(launch.get("argv") or [])
     if _after(argv, "--model") != CLAUDE_MODEL:
-        problems.append(f"launch: model {_after(argv, '--model')!r}, not {CLAUDE_MODEL}")
+        problems.append(f"launch: model is not {CLAUDE_MODEL}")
     tools = set((_after(argv, "--tools") or "").split(","))
     if not tools <= CLAUDE_TOOLS:
         problems.append(f"launch: {len(tools - CLAUDE_TOOLS)} tool(s) beyond the three file-reading tools")
@@ -218,7 +218,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
     else:
         init = inits[0]
         if init.get("model") != CLAUDE_MODEL:
-            problems.append(f"stream: init names model {init.get('model')!r}")
+            problems.append(f"stream: init does not name {CLAUDE_MODEL}")
         if not set(init.get("tools") or []) <= CLAUDE_TOOLS:
             extra = set(init.get("tools") or []) - CLAUDE_TOOLS
             problems.append(f"stream: init lists {len(extra)} tool(s) beyond the three file-reading tools")
@@ -228,18 +228,18 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             problems.append(f"stream: init lists {count} MCP server(s)")  # names stay in the private stream
         if not _same_folder(init.get("cwd"), sandbox):
             problems.append("stream: init's working folder is not the sandbox")
-    models, calls = set(), []
+    pinned_messages, calls = set(), []
     for e in evs:
+        if e.get("type") != "assistant":
+            continue
         msg = e.get("message")
-        if e.get("type") == "assistant" and not isinstance(msg, dict):
-            models.add("no model named")
-        if e.get("type") == "assistant" and isinstance(msg, dict):
-            models.add(msg.get("model") or "no model named")
+        pinned_messages.add(isinstance(msg, dict) and msg.get("model") == CLAUDE_MODEL)
+        if isinstance(msg, dict):
             for block in msg.get("content") or []:
                 if isinstance(block, dict) and block.get("type") == "tool_use":
                     calls.append(str(block.get("name")))
-    if models != {CLAUDE_MODEL}:
-        problems.append(f"stream: assistant messages name models {sorted(models)}")
+    if pinned_messages != {True}:
+        problems.append("stream: assistant messages have another model or no model named")
     if calls:
         problems.append(f"the context called {len(calls)} tool(s)")
     results = [e for e in evs if e.get("type") == "result"]
@@ -250,16 +250,16 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         final = results[0].get("result") if isinstance(results[0].get("result"), str) else ""
         usage = set((results[0].get("modelUsage") or {}).keys())
         if usage != {CLAUDE_MODEL}:
-            problems.append(f"stream: usage lists models {sorted(usage)}")
+            problems.append(f"stream: usage does not list only {CLAUDE_MODEL}")
     att = (finalization or {}).get("attestation") or {}
     if att.get("status") != "attested" or att.get("served_model") != CLAUDE_MODEL:
-        problems.append(f"finalization: attestation {att.get('status')!r} for model {att.get('served_model')!r}")
+        problems.append(f"finalization: no attestation for {CLAUDE_MODEL}")
     return {
         "family": "opus",
         "passed": not problems,
         "problems": problems,
         "tool_calls": len(calls),
-        "model_served": sorted(models)[0] if len(models) == 1 else None,
+        "model_served": CLAUDE_MODEL if pinned_messages == {True} else None,
         "attested": att.get("status") == "attested",
         "final": final,
     }
@@ -294,7 +294,7 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     evs = events(stream)
     argv = _normal(launch.get("argv") or [])
     if _after(argv, "-m") != CODEX_MODEL:
-        problems.append(f"launch: model {_after(argv, '-m')!r}, not {CODEX_MODEL}")
+        problems.append(f"launch: model is not {CODEX_MODEL}")
     for flag in CODEX_FLAGS:
         if flag not in argv:
             problems.append(f"launch: {flag} missing")
@@ -328,27 +328,29 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
         if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
         and e["item"].get("type") not in CODEX_ITEMS
     ]
-    started = {
+    seen = {
         str(e["item"].get("type"))
         for e in evs
-        if e.get("type") == "item.started" and isinstance(e.get("item"), dict)
+        if e.get("type") in ("item.started", "item.updated") and isinstance(e.get("item"), dict)
     } - CODEX_ITEMS
-    other = sorted(set(calls) | started)
+    other = set(calls) | seen
     if other:
         problems.append(f"the context called tools or raised errors: {len(other)} kind(s) of item beyond messages, reasoning and to-do notes")
+    if any(e.get("type") == "error" for e in evs):
+        problems.append("stream: reported an error")
     final, why = codex_final(evs)
     if why:
         problems.append(f"stream: {why}")
     outcome = (finalization or {}).get("outcome") or {}
     if outcome.get("cls") != "ok":
-        problems.append(f"finalization: outcome {outcome.get('cls')!r}")
+        problems.append("finalization: outcome is not ok")
     att = (finalization or {}).get("attestation") or {}
     return {
         "family": "sol",
         "passed": not problems,
         "problems": problems,
-        "tool_calls": max(len(calls), len(started)),
-        "model_served": att.get("served_model"),
+        "tool_calls": max(len(calls), len(seen)),
+        "model_served": CODEX_MODEL if att.get("served_model") == CODEX_MODEL else None,
         "attested": att.get("status") == "attested",
         "final": final,
     }

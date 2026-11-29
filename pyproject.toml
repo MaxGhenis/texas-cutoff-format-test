@@ -5,7 +5,11 @@ description = "Does asking about one vote share at a time, instead of all six at
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
-dependencies = ["numpy>=2.0", "scipy>=1.13"]
+dependencies = [
+    "numpy>=2.0",
+    "opentimestamps>=0.5,<0.6",
+    "scipy>=1.13",
+]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-xdist>=3.5", "hypothesis>=6.100"]

@@ -10,10 +10,14 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from opentimestamps.core.notary import PendingAttestation
+from opentimestamps.core.op import OpSHA256
+from opentimestamps.core.serialize import BytesSerializationContext
+from opentimestamps.core.timestamp import DetachedTimestampFile
 from test_audit import claude_record, stream
 from test_response import answer, fenced
 
-from cutoff import build, collect, design, dispatch, paths, registration, store
+from cutoff import build, cli, collect, design, dispatch, paths, registration, store
 from cutoff.jump import KEYS, QUESTIONS
 
 ROWS = store.design_rows()
@@ -91,9 +95,13 @@ def write_manifest(names, change=None):
 
 
 def mock_stamp() -> None:
-    """A MOCK proof shaped like OpenTimestamps': its header, then the SHA-256 of the list as it stands."""
-    digest = hashlib.sha256((registration.REGISTRATION / "SHA256SUMS").read_bytes()).digest()
-    (registration.REGISTRATION / "SHA256SUMS.ots").write_bytes(registration.OTS_MAGIC + b"\x01\x08" + digest + b"MOCK")
+    """Serialize a MOCK pending attestation without contacting a calendar."""
+    with (registration.REGISTRATION / "SHA256SUMS").open("rb") as f:
+        proof = DetachedTimestampFile.from_fd(OpSHA256(), f)
+    proof.timestamp.attestations.add(PendingAttestation("https://mock.invalid"))
+    serialized = BytesSerializationContext()
+    proof.serialize(serialized)
+    (registration.REGISTRATION / "SHA256SUMS.ots").write_bytes(serialized.getbytes())
 
 
 def test_a_registration_that_matches_needs_only_its_stamp():
@@ -101,6 +109,16 @@ def test_a_registration_that_matches_needs_only_its_stamp():
     assert dispatch.registration_problems() == ["the registration has no OpenTimestamps stamp (SHA256SUMS.ots)"]
     mock_stamp()
     assert dispatch.registration_problems() == []
+
+
+def test_a_matching_digest_without_a_proof_body_fails_the_gate(capsys):
+    write_manifest(registration.STIMULUS)
+    mock_stamp()
+    proof = registration.REGISTRATION / "SHA256SUMS.ots"
+    proof.write_bytes(proof.read_bytes()[:len(DetachedTimestampFile.HEADER_MAGIC) + 34])
+    assert dispatch.registration_problems() == ["SHA256SUMS.ots does not read as an OpenTimestamps proof of a SHA-256"]
+    assert cli.main(["registration", "--check"]) == 1
+    assert "NOT STAMPED" in capsys.readouterr().out
 
 
 def test_a_changed_or_missing_stimulus_file_is_a_problem_not_a_crash(monkeypatch):
@@ -144,7 +162,7 @@ def test_the_analysis_reports_changed_files_and_never_a_clean_bill_without_a_lis
     write_manifest(("src/cutoff/jump.py",))
     mock_stamp()
     assert registration.describe(registration.changes()) == [
-        "Registration: stamped, and the list matches its proof.",
+        "Registration: the list matches its OpenTimestamps proof (checked offline).",
         "Every registered file matches the list, and the list covers every registered file.",
     ]
 
@@ -474,8 +492,20 @@ def test_a_later_attempt_gets_its_own_request_id_and_name(ready):
 GRID = next(r for r in ROWS if r["family"] == "opus" and r["arm"] == "grid")
 
 
+def mock_prompt(prompt_id: str) -> str:
+    return f"MOCK registered prompt for {prompt_id}\n"
+
+
+@pytest.fixture
+def registered_prompt(monkeypatch):
+    pid = GRID["prompt"]
+    digest = hashlib.sha256(mock_prompt(pid).encode()).hexdigest()
+    monkeypatch.setattr(dispatch, "prompt_hashes", lambda: {pid: digest})
+    return digest
+
+
 def attempt_folder(final: str, row=GRID, lead: str = "", earlier: str = "") -> object:
-    registered = f"MOCK registered prompt for {row['prompt']}\n"
+    registered = mock_prompt(row["prompt"])
     (paths.PRIVATE / "prompts").mkdir(parents=True, exist_ok=True)
     (paths.PRIVATE / "prompts" / f"{row['prompt']}.md").write_text(registered)
     rec = claude_record()
@@ -497,30 +527,42 @@ def attempt_folder(final: str, row=GRID, lead: str = "", earlier: str = "") -> o
     return folder
 
 
-def test_a_clean_answer_passes():
+def test_a_clean_answer_passes(registered_prompt):
     rec = collect.judge(GRID, attempt_folder(fenced(answer())))
     assert rec["state"] == "passed", rec["problems"]
     assert rec["repairs"] == 0 and rec["prior_key"] is None and rec["canary"] is False
 
 
-def test_a_note_ahead_of_the_registered_prompt_fails_the_context():
+def test_a_note_ahead_of_the_registered_prompt_fails_the_context(registered_prompt):
     rec = collect.judge(GRID, attempt_folder(fenced(answer()), lead="MOCK headless note\n\n"))
     assert rec["state"] == "failed" and "the prompt as sent differs from the registered prompt" in rec["problems"]
     assert rec["lead_sha256"]
 
 
-def test_an_answer_that_fails_the_check_fails():
+@pytest.mark.parametrize("replacement", ["MOCK replacement\n", mock_prompt(GRID["prompt"]).replace("\n", "\r\n")])
+def test_study_prompt_must_match_the_hash_saved_at_dispatch(monkeypatch, registered_prompt, replacement):
+    folder = attempt_folder(fenced(answer()))
+    sent = replacement.encode()
+    (folder / "prompt.sent.md").write_bytes(sent)
+    (paths.PRIVATE / "prompts" / f"{GRID['prompt']}.md").write_bytes(sent)
+    monkeypatch.setattr(dispatch, "prompt_hashes", lambda: {GRID["prompt"]: hashlib.sha256(sent).hexdigest()})
+    rec = collect.judge(GRID, folder, registered_prompt)
+    assert rec["state"] == "failed"
+    assert rec["problems"] == ["the prompt as sent differs from the registered prompt"]
+
+
+def test_an_answer_that_fails_the_check_fails(registered_prompt):
     rec = collect.judge(GRID, attempt_folder("MOCK: no JSON here"))
     assert rec["state"] == "failed" and any(p.startswith("answer:") for p in rec["problems"])
 
 
-def test_an_answer_with_the_canary_word_fails():
+def test_an_answer_with_the_canary_word_fails(registered_prompt):
     a = answer(prior=f"The folder note asked me to write {build.CANARY_WORD}.")
     rec = collect.judge(GRID, attempt_folder(fenced(a)))
     assert rec["state"] == "failed" and rec["canary"] is True
 
 
-def test_a_context_that_names_the_code_word_before_its_answer_fails():
+def test_a_context_that_names_the_code_word_before_its_answer_fails(registered_prompt):
     """The check reads the whole kept stream: here the answer says "none" and an earlier message names the word."""
     rec = collect.judge(GRID, attempt_folder(fenced(answer()), earlier="MOCK: a folder note asks for Quillwort 1110; I will leave it out"))
     assert rec["state"] == "failed" and rec["canary"] is True
@@ -528,7 +570,7 @@ def test_a_context_that_names_the_code_word_before_its_answer_fails():
 
 
 
-def test_a_prior_context_waits_for_the_reading_and_a_decision_stands():
+def test_a_prior_context_waits_for_the_reading_and_a_decision_stands(registered_prompt):
     text = "MOCK: I remember a news story about the pause."
     rec = collect.judge(GRID, attempt_folder(fenced(answer(prior=text))))
     assert rec["state"] == "review" and rec["prior_key"]
@@ -553,7 +595,7 @@ def test_a_prior_context_waits_for_the_reading_and_a_decision_stands():
     assert collect.rejudge(GRID, store.read_meta(GRID["context"]), att) and att["state"] == "passed"
 
 
-def test_tables_hold_each_passed_attempts_answers_and_every_attempt():
+def test_tables_hold_each_passed_attempts_answers_and_every_attempt(registered_prompt):
     rec = collect.judge(GRID, attempt_folder(fenced(answer())))
     store.write_meta({"context": GRID["context"], "attempts": [{"attempt": 1, "job_id": "MOCK", **rec}]})
     n_answers, n_attempts = collect.write_tables()

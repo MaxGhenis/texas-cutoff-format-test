@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from cutoff import design, sources
-from cutoff.jump import CELLS, KEYS, QUESTIONS, SCALE
+from cutoff.jump import CELLS, KEYS, QUESTIONS
 
 BASE = {"ercot_pause_lifted": 70.0, "special_session_data_centers": 30.0, "senate_dem_share": 49.0}
 SLOPE = {"ercot_pause_lifted": -1.0, "special_session_data_centers": 0.8, "senate_dem_share": 0.95}

@@ -196,6 +196,7 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
                         "request_id": request_id(r["context"], attempt),
                         "job_id": job_id,
                         "command": cmd,
+                        "prompt_sha256": hashes[r["prompt"]],
                         "dispatched_at": store.now(),
                         "state": "submitted",
                     }

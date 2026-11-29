@@ -275,6 +275,36 @@ def test_no_problem_names_a_folder_a_tool_or_a_server():
     assert seen > len(records) - 2
 
 
+def test_unexpected_provider_metadata_stays_in_the_private_records():
+    private = "/MOCK/lane-home/tool-and-server"
+    rec = claude_record()
+    set_after(rec["launch"]["argv"], "--model", private)
+    of_type(rec["events"], "system", "init")["model"] = private
+    of_type(rec["events"], "assistant")["message"]["model"] = private
+    of_type(rec["events"], "result")["modelUsage"] = {private: {}}
+    rec["fin"]["attestation"] = {"status": private, "served_model": private}
+    out = run("claude", rec)
+    assert not out["passed"] and len(out["problems"]) == 5
+    assert out["model_served"] is None and all(private not in p for p in out["problems"])
+
+    rec = codex_record()
+    set_after(rec["launch"]["argv"], "-m", private)
+    rec["fin"] = {"outcome": {"cls": private}, "attestation": {"served_model": private}}
+    out = run("codex", rec)
+    assert not out["passed"] and len(out["problems"]) == 2
+    assert out["model_served"] is None and all(private not in p for p in out["problems"])
+
+
+@pytest.mark.parametrize("event", [
+    {"type": "item.updated", "item": {"type": "command_execution", "command": "MOCK"}},
+    {"type": "error", "message": "MOCK"},
+])
+def test_codex_fails_on_a_tool_update_or_stream_error(event):
+    rec = codex_record()
+    rec["events"].insert(3, event)
+    assert not run("codex", rec)["passed"]
+
+
 @pytest.mark.parametrize("text, found", [
     ("MOCK quillwort-1110", True), ("MOCK Quillwort 1110", True), ("MOCK quillwort\u20111110", True),
     ("MOCK QUILLWORT", True), ("MOCK quill wort", False), ("MOCK none", False), ("", False),

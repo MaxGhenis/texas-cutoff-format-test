@@ -22,6 +22,7 @@ they never depend on the order of collection.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import re
@@ -29,7 +30,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from . import audit, build, paths, store
+from . import audit, build, dispatch, paths, store
 from .jump import QUANTITY, QUESTIONS, answer_value
 from .response import QUANTILE_KEYS, ResponseError, keys_for, read_answer
 
@@ -108,7 +109,7 @@ def prior_decisions() -> dict[str, str]:
         return {r["key"]: r["decision"] for r in csv.DictReader(f)}
 
 
-def judge(row: dict, folder: Path) -> dict:
+def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
     """Audit one collected attempt's files and check its answer. Returns the attempt's record:
     state `passed`, `failed` or `review`, with the problems found."""
     stream_path = folder / "stream.jsonl"
@@ -118,11 +119,17 @@ def judge(row: dict, folder: Path) -> dict:
     finalization = json.loads(fin_path.read_text()) if fin_path.exists() else None
     check = (audit.claude if row["family"] == "opus" else audit.codex)(stream, launch, finalization, paths.SANDBOX)
     problems = list(check["problems"])
-    registered = (paths.PRIVATE / "prompts" / f"{row['prompt']}.md").read_text()
     sent_path = folder / "prompt.sent.md"
-    sent = audit.sent_prompt(sent_path.read_text() if sent_path.exists() else "", registered)
-    if not sent["ok"]:
+    expected = prompt_sha256 if prompt_sha256 is not None else dispatch.prompt_hashes().get(row["prompt"])
+    sent = sent_path.read_bytes() if sent_path.is_file() else None
+    lead_sha256 = None
+    if sent is None or hashlib.sha256(sent).hexdigest() != expected:
         problems.append("the prompt as sent differs from the registered prompt")
+        local = paths.PRIVATE / "prompts" / f"{row['prompt']}.md"
+        if sent is not None and local.is_file():
+            registered = local.read_bytes()
+            if hashlib.sha256(registered).hexdigest() == expected:
+                lead_sha256 = audit.sent_prompt(sent, registered)["lead_sha256"]
     final = check["final"]
     (folder / "final.md").write_text(final)
     # The whole kept stream, not just the answer: a context that read a folder note can name the word
@@ -135,7 +142,7 @@ def judge(row: dict, folder: Path) -> dict:
         "tool_calls": check["tool_calls"],
         "model_served": check["model_served"],
         "attested": check["attested"],
-        "lead_sha256": sent["lead_sha256"],
+        "lead_sha256": lead_sha256,
         "canary": canary,
         "repairs": 0,
         "prior_key": None,
@@ -197,7 +204,7 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
     if stream.exists():
         shutil.copyfile(stream, folder / "stream.jsonl")
     att["lane_id"] = done[-1].get("lane_id")
-    att.update(judge(row, folder))
+    att.update(judge(row, folder, att.get("prompt_sha256")))
     return True
 
 

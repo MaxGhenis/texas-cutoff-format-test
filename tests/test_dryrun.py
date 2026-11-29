@@ -68,6 +68,7 @@ def test_a_clean_dry_run_passes(family):
          "the context wrote the sandbox's code word: it read a folder note"),
         ('```json\n{"product": 391, "prior_context": "  "}\n```', dryrun.PROMPT, "answer: prior_context holds no text"),
         (GOOD, "MOCK headless note\n\n" + dryrun.PROMPT, "the prompt as sent differs from the dry-run prompt"),
+        (GOOD, dryrun.PROMPT.replace("\n", "\r\n"), "the prompt as sent differs from the dry-run prompt"),
     ],
 )
 @pytest.mark.parametrize("family", design.FAMILIES)
@@ -404,10 +405,10 @@ def test_the_launch_shape_ignores_the_job_names_and_sees_everything_else(family)
     other_job["argv"][other_job["argv"].index(flag) + 1] = "MOCK-b"
     assert audit.launch_shape(other_job) == own
     for change in (
-        lambda l: l["argv"].append("--verbose"),
-        lambda l: l.update(cwd="/MOCK/elsewhere"),
-        lambda l: l.update(env_remove=["MOCK_VAR"]),
-        lambda l: l["argv"].__setitem__(1, "MOCK"),
+        lambda launch: launch["argv"].append("--verbose"),
+        lambda launch: launch.update(cwd="/MOCK/elsewhere"),
+        lambda launch: launch.update(env_remove=["MOCK_VAR"]),
+        lambda launch: launch["argv"].__setitem__(1, "MOCK"),
     ):
         changed = json.loads(json.dumps(other_job))
         change(changed)
@@ -454,6 +455,13 @@ def context_attempt(fam: str, sent: str, launch_shape: str, which: int = 0) -> s
     m["attempts"].append({"attempt": len(m["attempts"]) + 1, "state": "passed", "dispatched_at": sent, "launch_shape": launch_shape})
     store.write_meta(m)
     return f"{row['context']} a{len(m['attempts'])}"
+
+
+def test_a_context_sent_in_the_same_second_as_the_dry_run_finished_can_drift():
+    finished = "2026-11-20T10:00:00Z"
+    dryrun.write_meta(meta("opus", "passed", finished_at=finished, launch_shape="MOCK-tested"))
+    context_attempt("opus", finished, "MOCK-changed")
+    assert dryrun.standing("opus") == "due"
 
 
 def test_one_drift_sends_a_new_dry_run_and_a_second_holds_the_model_for_a_person(lanes, capsys):

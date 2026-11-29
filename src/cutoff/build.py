@@ -21,7 +21,6 @@ import hashlib
 import io
 import json
 import math
-from pathlib import Path
 
 from . import design, evidence, paths, prompts, sources
 from .jump import CELLS, DIRECTION, KEYS, QUESTIONS, answer_value, jump

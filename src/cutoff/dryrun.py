@@ -140,8 +140,9 @@ def launched_otherwise(family: str, att: dict) -> list[str]:
             continue
         for a in store.read_meta(r["context"])["attempts"]:
             sent = _when(a.get("dispatched_at"))
-            if (a.get("launch_shape") and a["launch_shape"] != own and sent is not None and sent > since
-                    and (until is None or sent <= until)):  # fmt: skip
+            # Jobs can finish and the next context can be sent within the same recorded second.
+            if (a.get("launch_shape") and a["launch_shape"] != own and sent is not None and sent >= since
+                    and (until is None or sent < until)):  # fmt: skip
                 out.append(f"{r['context']} a{a['attempt']}")
     return out
 
@@ -215,9 +216,10 @@ def judge(family: str, attempt_folder, prompt: str | None = PROMPT) -> dict:
     fin = json.loads(read("finalization.json")) if read("finalization.json") else None
     check = (audit.claude if family == "opus" else audit.codex)(read("stream.jsonl"), launch, fin, paths.SANDBOX)
     problems = list(check["problems"])
+    sent = attempt_folder / "prompt.sent.md"
     if prompt is None:
         problems.append("the prompt this dry run's job was given is not on record")
-    elif not audit.sent_prompt(read("prompt.sent.md"), prompt)["ok"]:
+    elif not sent.is_file() or sent.read_bytes() != prompt.encode():
         problems.append("the prompt as sent differs from the dry-run prompt")
     stream = read("stream.jsonl")
     canary = audit.has_canary(stream, build.CANARY_WORD) or audit.has_canary(check["final"], build.CANARY_WORD)
@@ -313,7 +315,7 @@ def collect(family: str, show) -> bool:
             shutil.copyfile(stream, dest / "stream.jsonl")
         # A current dry run answers PROMPT. An earlier one answers the prompt its own job was given, which
         # Subfleet keeps beside the attempt; with no such record, the sent-prompt check fails it.
-        given = (src.parent / "prompt.md").read_text() if (src.parent / "prompt.md").exists() else None
+        given = (src.parent / "prompt.md").read_bytes().decode(errors="replace") if (src.parent / "prompt.md").exists() else None
         if given is not None:
             shutil.copyfile(src.parent / "prompt.md", dest / "prompt.submitted.md")
         att.update(judge(family, dest, given if stale else PROMPT))
