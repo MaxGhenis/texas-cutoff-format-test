@@ -43,8 +43,9 @@ def main(argv=None) -> int:
     rg.add_argument("--write", action="store_true", help="write prereg/registration/SHA256SUMS over the registered files, once")
     rg.add_argument("--check", action="store_true", help="exit 1 if a changed file has no deviation record")
     fl = sub.add_parser("flags")
-    fl.add_argument("--clean", default=None)
-    fl.add_argument("--contaminated", default=None)
+    filing = fl.add_mutually_exclusive_group()  # one decision for one text: both flags at once file neither
+    filing.add_argument("--clean", default=None)
+    filing.add_argument("--contaminated", default=None)
     fl.add_argument("--code", default="", help="the public reason: a code `cutoff flags` lists for the decision")
     fl.add_argument("--reason", default="", help="the reason in your own words, kept private")
     fl.add_argument("--reader", default="", help="who read the text: the model, and its Subfleet job if a lane read it")

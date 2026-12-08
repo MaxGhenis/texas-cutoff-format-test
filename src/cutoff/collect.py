@@ -12,13 +12,23 @@ distinct text with its key and nothing else, under its rubric's heading. The rea
 `collect` passes or fails the attempt. Each model's dry run (`dryrun.py`) puts its own
 `prior_context` text, if any, through the same reading under the dry run's rubric. Each key names its
 rubric (`audit.prior_key`), so a decision never crosses from a dry run's text to a study context's. A
-decision, once filed, stands: `decide` refuses to change it. The public file holds each key, decision,
-reason code (`REASON_CODES`) and reader; the texts, which can quote the evidence, and the reader's own
-words go to PRIVATE/review/prior_context_texts.csv.
+decision, once filed, stands: `decide` refuses to change it, and files under the store's lock. The
+public file holds each key, decision, reason code (`REASON_CODES`) and reader; the texts, which can
+quote the evidence, and the reader's own words go to PRIVATE/review/prior_context_texts.csv.
 
 `outputs/answers.csv` holds every passed context's numbers, one row per question and cell, and
 `outputs/attempts.csv` every attempt's state. Both are rebuilt in full from the private store, so
-they never depend on the order of collection.
+they never depend on the order of collection. Of what Subfleet supplies, they take only a job id in
+Subfleet's form (`JOB_ID`) and a finish time (`TIMESTAMP`).
+
+A record from Subfleet of the wrong shape fails its attempt with a fixed problem, so one record never
+stops a tick: a show, job or lane row of the wrong JSON type (`MALFORMED`), a launch or finalization
+record that does not read as a JSON object (`RECORD_PROBLEM`), a stream that is not UTF-8 (`NOT_UTF8`),
+or a record whose inner shape the audit cannot read (`AUDIT_PROBLEM`). No path is built from a lane's
+id unless it names a lane of its own job (`lane_folder`).
+
+A job that Subfleet's retention archived counts as restored only when every file collect reads from it
+is back and whole (`restored`); the restore's exit code proves nothing.
 """
 
 from __future__ import annotations
@@ -27,6 +37,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -78,14 +89,82 @@ ATTEMPT_COLUMNS = [
 ]  # fmt: skip
 
 
-JOB_ID = re.compile(r"\d{8}-\d{6}-[A-Za-z0-9._-]+")
+# A Subfleet job id: the date and time Subfleet made it, then a slug of at most 80 characters. ASCII digits only.
+JOB_ID = re.compile(r"\d{8}-\d{6}-[A-Za-z0-9._-]{1,80}", re.ASCII)
 # Who read a text, for the public record: the reader's model, and its Subfleet job when a lane read it. Nothing else.
-READER = re.compile(rf"{re.escape(audit.CLAUDE_MODEL)}(?:, Subfleet job {JOB_ID.pattern})?")
+READER = re.compile(rf"{re.escape(audit.CLAUDE_MODEL)}(?:, Subfleet job {JOB_ID.pattern})?", re.ASCII)
+# A time as Subfleet writes one, with its zone. `timestamp` keeps a `finished_at` only in this form.
+TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})", re.ASCII)
+# A job id that is one plain folder name. Each lane attempt's id is its job's id, `/a` and the attempt's number.
+_FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", re.ASCII)
+_LANE_NUMBER = re.compile(r"a[1-9][0-9]{0,3}", re.ASCII)
+# The fixed problems a record of the wrong shape gives its attempt.
+MALFORMED = "subfleet: the job's record is malformed"
+RECORD_PROBLEM = "records: {} does not read as a JSON object"
+NOT_UTF8 = "records: the event stream is not valid UTF-8"
+AUDIT_PROBLEM = "records: the audit could not read the attempt's records"
+# The launch shape of a lane whose launch record is there but yields no shape: one no dry run tried (`lane_launches`).
+UNREADABLE = "unreadable"
+# What `cutoff flags` sets before each line of a text, so no text can pass for a heading or a key line.
+TEXT_PREFIX = "    > "
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+
+
+def timestamp(value) -> str | None:
+    """`value` when it is a time in Subfleet's form (`TIMESTAMP`) of at most 40 characters; otherwise None."""
+    return value if isinstance(value, str) and len(value) <= 40 and TIMESTAMP.fullmatch(value) else None
+
+
+def public_job_id(job_id) -> str:
+    """A job id as the public tables give it: in Subfleet's form (`JOB_ID`), or empty."""
+    return job_id if isinstance(job_id, str) and JOB_ID.fullmatch(job_id) else ""
+
+
+def lane_folder(job_id, attempt_id) -> Path | None:
+    """Where Subfleet keeps one lane attempt's files. None unless the job id is one plain folder name and
+    `attempt_id` is `<job_id>/a<n>`, so no path is ever built from a row that names anything else."""
+    if not (isinstance(job_id, str) and isinstance(attempt_id, str) and _FOLDER_NAME.fullmatch(job_id)):
+        return None
+    job, slash, lane = attempt_id.rpartition("/")
+    if not (slash and job == job_id and _LANE_NUMBER.fullmatch(lane)):
+        return None
+    return paths.JOBS / job_id / lane
+
+
+def _object(data: bytes) -> dict | None:
+    """The JSON object `data` holds, or None when it holds no whole one: cut short, not UTF-8, nested deeper than
+    the parser goes, or another JSON type."""
+    try:
+        obj = json.loads(data.decode())
+    except (ValueError, RecursionError):
+        return None
+    return obj if isinstance(obj, dict) else None
+
+
+def _whole_stream(data: bytes) -> bool:
+    """Whether an event stream ends with a whole JSON event, as one cut short within an event does not."""
+    lines = [ln for ln in data.split(b"\n") if ln.strip()]
+    return bool(lines) and _object(lines[-1]) is not None
+
+
+def _stream(lane: Path) -> Path:
+    """A lane's event stream: its `stream.jsonl`, or its `stdout` when Subfleet kept no such file."""
+    return lane / "stream.jsonl" if (lane / "stream.jsonl").exists() else lane / "stdout"
+
+
+def _shape(launch: dict) -> str | None:
+    """The launch's shape (`audit.launch_shape`), or None for one the audit cannot hash."""
+    try:
+        return audit.launch_shape(launch)
+    except (TypeError, ValueError, RecursionError):
+        return None
 
 
 def show(job_id: str) -> dict | None:
     """A job's record as `subfleet runs show` gives it, or, once Subfleet's retention has archived the
     finished job, as `archived` reads it back."""
+    if not isinstance(job_id, str):
+        return None
     try:
         proc = subprocess.run(["subfleet", "runs", "show", job_id, "--json"], capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
@@ -94,7 +173,7 @@ def show(job_id: str) -> dict | None:
         return archived(job_id)
     try:
         info = json.loads(proc.stdout)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     return info if isinstance(info, dict) else None
 
@@ -103,47 +182,125 @@ def archived(job_id: str) -> dict | None:
     """A finished job that Subfleet's retention moved to its archive, which `subfleet runs show` no
     longer knows: put its files back with `subfleet retention restore`, then read the job and attempt
     rows the archive keeps, in the shape `runs show` gives. None when there is no such archive or the
-    restore has not finished (`restored`), so the attempt stays submitted and the next collection
-    tries again."""
-    if not JOB_ID.fullmatch(job_id):
+    files are not back whole (`restored`), so the attempt stays submitted and the next collection
+    tries again. A row of another JSON type stays among the rows, so `collect_attempt` fails its attempt
+    as it does for one `runs show` gives. A marker in PRIVATE/restored/ records where this package's own
+    restore of the job stands (`_mark`)."""
+    if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
         return None
     rows_path = paths.JOBS.parent / "archive" / job_id / "rows.json"
     try:
         rows = json.loads(rows_path.read_text())["rows"]
-        jobs = [r for r in rows["jobs"] if r.get("job_id") == job_id]
-        attempts = [a for a in rows["attempts"] if a.get("job_id") == job_id]
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        jobs = [r for r in rows["jobs"] if not isinstance(r, dict) or r.get("job_id") == job_id]
+        attempts = [a for a in rows["attempts"] if not isinstance(a, dict) or a.get("job_id") == job_id]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return None
     if not restored(job_id, attempts):
+        folder = paths.JOBS / job_id
+        _mark(job_id, state="restoring")  # nothing an earlier restore verified or left stands for this one
         try:
             proc = subprocess.run(["subfleet", "retention", "restore", job_id], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
             proc = None
-        if proc is None or proc.returncode != 0 or not (paths.JOBS / job_id).is_dir():
-            # Subfleet's restore never writes over a folder, so one that stopped partway waits for a person.
-            print(f"holding {job_id}: Subfleet could not restore it from its archive; its attempt waits until a "
-                  "restore finishes (clear any folder a stopped restore left under Subfleet's jobs)")  # fmt: skip
+        # The exit code alone proves nothing: every file collect reads must be back and whole.
+        files = _whole(job_id, attempts) if proc is not None and proc.returncode == 0 and folder.is_dir() else None
+        if files is None:
+            # Subfleet's restore copies file by file and never writes over a folder, so the folder a restore
+            # leaves when it stops, or when it exits 0 with a file missing or cut short, waits for a person.
+            _mark(job_id, state="stopped", folder=_identity(folder))
+            print(f"holding {job_id}: its files are not back whole from Subfleet's archive (a restore stopped, or left "
+                  "a file missing or cut short); its attempt waits until a restore finishes (clear the job's folder "
+                  "under Subfleet's jobs)")  # fmt: skip
             return None
-        marker = paths.PRIVATE / "restored" / job_id
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.write_text(store.now() + "\n")
+        _mark(job_id, state="verified", files=files)
     return {"job": jobs[0] if jobs else {}, "attempts": attempts}
 
 
-def restored(job_id: str, attempts: list[dict]) -> bool:
-    """Whether an archived job's files are back under Subfleet's jobs: its folder is there and either a
-    restore by this package finished (a marker in the private store) or each lane attempt that answered
-    holds every file `judge` reads. The folder alone proves nothing: a restore that stops partway leaves it."""
-    if not (paths.JOBS / job_id).is_dir():
+def _mark(job_id: str, **record) -> None:
+    """Record where this package's own restore of an archived job stands, in PRIVATE/restored/<job id>:
+    `restoring` from the moment it starts, then `stopped` with the folder it left (`_identity`) or
+    `verified` with the SHA-256 of each file it found whole (`_whole`)."""
+    store.write_atomic(paths.PRIVATE / "restored" / job_id, json.dumps({**record, "at": store.now()}) + "\n")
+
+
+def _marked(job_id: str) -> dict:
+    """What `_mark` last recorded for the job; empty when it recorded nothing that reads, as with a marker an
+    earlier version wrote (a bare time), which names no file."""
+    try:
+        mark = json.loads((paths.PRIVATE / "restored" / job_id).read_text())
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return mark if isinstance(mark, dict) else {}
+
+
+def _identity(folder: Path) -> list[int] | None:
+    """Which folder this is, so a marker about one never speaks for another put in its place."""
+    try:
+        st = folder.stat()
+    except OSError:
+        return None
+    return [st.st_dev, st.st_ino]
+
+
+def _whole(job_id: str, attempts: list) -> dict[str, str] | None:
+    """The SHA-256 of each file collect reads from an archived job, by its path in the job's folder, when every one
+    is there and whole; None when any is missing or cut short. For each lane that answered: its launch and
+    finalization records (each a JSON object), its prompt as sent (not empty) and its event stream
+    (`_whole_stream`). For each other lane that launched, as its launch record shows: that record. A row that
+    names no lane of this job (`lane_folder`) builds no path; `collect_attempt` deals with it."""
+    files: dict[str, str] = {}
+    for lane in attempts:
+        folder = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
+        if folder is None:
+            continue
+        if lane.get("state") == "succeeded":
+            read = [folder / "launch.json", folder / "finalization.json", folder / "prompt.sent.md", _stream(folder)]
+        elif os.path.lexists(folder / "launch.json"):
+            read = [folder / "launch.json"]
+        else:
+            continue  # the lane failed before Subfleet launched the provider
+        for path in read:
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+            if path.suffix == ".json":
+                whole = _object(data) is not None
+            else:
+                whole = bool(data) if path.name == "prompt.sent.md" else _whole_stream(data)
+            if not whole:
+                return None
+            files[f"{folder.name}/{path.name}"] = hashlib.sha256(data).hexdigest()
+    return files
+
+
+def restored(job_id: str, attempts: list) -> bool:
+    """Whether an archived job's files are back under Subfleet's jobs and whole (`_whole`), as after a restore by
+    this package or a complete one by hand. The folder alone proves nothing, and neither does a restore's exit
+    code. What this package recorded about its own restore (`_mark`) can only hold the job back:
+
+    - `restoring`: a restore began and no end is on record (the tick died meanwhile), so nothing there counts;
+    - `stopped`: nothing in the folder that restore left counts, since a prompt cut short, or a lane's folder
+      never copied, reads like a whole job; another folder in its place is judged by its files;
+    - `verified`: every file that restore found whole must still hash as it did then.
+
+    A person clears the folder Subfleet's jobs hold for a job held this way, and the next restore starts clean."""
+    if not (isinstance(job_id, str) and _FOLDER_NAME.fullmatch(job_id)):
         return False
-    if (paths.PRIVATE / "restored" / job_id).exists():
-        return True
-    done = [paths.JOBS / str(a["attempt_id"]) for a in attempts if a.get("state") == "succeeded" and a.get("attempt_id")]
-    return bool(done) and all(
-        all((d / n).is_file() for n in ("launch.json", "finalization.json", "prompt.sent.md"))
-        and ((d / "stream.jsonl").is_file() or (d / "stdout").is_file())
-        for d in done
-    )
+    folder = paths.JOBS / job_id
+    if not folder.is_dir():
+        return False
+    mark = _marked(job_id)
+    state = mark.get("state")
+    if state == "restoring" or (state == "stopped" and mark.get("folder") == _identity(folder)):
+        return False
+    files = _whole(job_id, attempts)
+    if files is None:
+        return False
+    if state == "verified":
+        kept = mark.get("files")
+        return isinstance(kept, dict) and all(files.get(path) == digest for path, digest in kept.items())
+    return True
 
 
 def rubric_of(key: str) -> str:
@@ -162,16 +319,41 @@ def prior_decisions(rubric: str | None = None) -> dict[str, str]:
         return {r["key"]: r["decision"] for r in csv.DictReader(f) if rubric is None or rubric_of(r["key"]) == rubric}
 
 
+def _record(path: Path, problems: list[str]) -> dict | None:
+    """A kept JSON record: the object it holds, or None when there is no such file. One that does not read as a
+    JSON object reads as None and adds a fixed problem."""
+    if not os.path.lexists(path):
+        return None
+    try:
+        obj = _object(path.read_bytes())
+    except OSError:
+        obj = None
+    if obj is None:
+        problems.append(RECORD_PROBLEM.format(path.name))
+    return obj
+
+
 def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
     """Audit one collected attempt's files and check its answer. Returns the attempt's record:
-    state `passed`, `failed` or `review`, with the problems found."""
+    state `passed`, `failed` or `review`, with the problems found. A record that does not read fails the
+    attempt with a fixed problem, and the audit then reads it as missing. The audit gets a JSON object for
+    the launch and an object or nothing for the finalization; if it still cannot read a record's inner
+    shape, the attempt fails with `AUDIT_PROBLEM`."""
+    records: list[str] = []
     stream_path = folder / "stream.jsonl"
-    stream = stream_path.read_text() if stream_path.exists() else ""
-    launch = json.loads((folder / "launch.json").read_text()) if (folder / "launch.json").exists() else {}
-    fin_path = folder / "finalization.json"
-    finalization = json.loads(fin_path.read_text()) if fin_path.exists() else None
-    check = (audit.claude if row["family"] == "opus" else audit.codex)(stream, launch, finalization, paths.SANDBOX)
-    problems = list(check["problems"])
+    raw = stream_path.read_bytes() if stream_path.is_file() else b""
+    try:
+        stream = raw.decode()
+    except UnicodeDecodeError:
+        stream = raw.decode(errors="replace")
+        records.append(NOT_UTF8)
+    launch = _record(folder / "launch.json", records) or {}
+    finalization = _record(folder / "finalization.json", records)
+    try:
+        check = (audit.claude if row["family"] == "opus" else audit.codex)(stream, launch, finalization, paths.SANDBOX)
+    except (AttributeError, TypeError, ValueError, LookupError, RecursionError):
+        check = {"problems": [AUDIT_PROBLEM], "tool_calls": None, "model_served": None, "attested": False, "final": ""}
+    problems = records + list(check["problems"])
     sent_path = folder / "prompt.sent.md"
     expected = prompt_sha256 if prompt_sha256 is not None else dispatch.prompt_hashes().get(row["prompt"])
     sent = sent_path.read_bytes() if sent_path.is_file() else None
@@ -184,14 +366,14 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
             if hashlib.sha256(registered).hexdigest() == expected:
                 lead_sha256 = audit.sent_prompt(sent, registered)["lead_sha256"]
     final = check["final"]
-    (folder / "final.md").write_text(final)
+    (folder / "final.md").write_text(final, errors="backslashreplace")  # a JSON stream can escape a lone surrogate
     # The whole kept stream, not just the answer: a context that read a folder note can name the word
     # in its reasoning or an earlier message and leave it out of its answer. No prompt holds the word.
     canary = audit.has_canary(stream, build.CANARY_WORD) or audit.has_canary(final, build.CANARY_WORD)
     if canary:
         problems.append("the context wrote the sandbox's code word: it read a folder note")
     record = {
-        "launch_shape": audit.launch_shape(launch),
+        "launch_shape": _shape(launch),
         "tool_calls": check["tool_calls"],
         "model_served": check["model_served"],
         "attested": check["attested"],
@@ -235,50 +417,85 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
     return record
 
 
-def lane_launches(info: dict, folder: Path) -> list[str]:
-    """The launch shape of each lane attempt in the job that left a launch record, answered or not, with
-    each record copied to `folder` as `launch.lane<k>.json`. A lane that failed before Subfleet launched
-    the provider left none and adds nothing."""
+def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
+    """One launch shape for each lane attempt in the job that left a launch record, answered or not, with
+    each record that reads copied to `folder` as `launch.lane<k>.json`. A lane with no launch.json at all
+    failed before Subfleet launched the provider and adds nothing. A lane whose launch.json is there but
+    yields no shape (it cannot be read, does not hold a JSON object, or holds no arguments), or whose row
+    names no lane of this job (`lane_folder`), adds `UNREADABLE` in place of a shape (`audit.launch_shape`,
+    64 hex digits): no dry run tried it, so the dry run that cleared the attempt stops counting
+    (`dryrun.launched_otherwise`)."""
+    lanes = info.get("attempts") if isinstance(info, dict) else None
+    if lanes is None:
+        return []
+    if not isinstance(lanes, list):
+        return [UNREADABLE]
     shapes = []
-    for k, lane in enumerate(info.get("attempts") or [], 1):
-        aid = lane.get("attempt_id") if isinstance(lane, dict) else None
-        record = paths.JOBS / str(aid) / "launch.json"
+    for k, lane in enumerate(lanes, 1):
+        lane_dir = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
+        if lane_dir is None:
+            shapes.append(UNREADABLE)
+            continue
+        record = lane_dir / "launch.json"
+        if not os.path.lexists(record):
+            continue
         try:
-            shape = audit.launch_shape(json.loads(record.read_text())) if aid else None
-        except (OSError, ValueError):
-            shape = None
-        if shape:
-            folder.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(record, folder / f"launch.lane{k}.json")
-            shapes.append(shape)
+            data = record.read_bytes()
+        except OSError:
+            shapes.append(UNREADABLE)
+            continue
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"launch.lane{k}.json").write_bytes(data)
+        launch = _object(data)
+        shapes.append((_shape(launch) if launch is not None else None) or UNREADABLE)
     return shapes
 
 
+def _malformed(att: dict) -> bool:
+    """Fail an attempt whose Subfleet record has the wrong shape; the tick goes on to the next attempt."""
+    att.update(state="failed", problems=[MALFORMED])
+    return True
+
+
 def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
-    """Bring one submitted attempt up to date. Returns whether its state changed."""
-    info = show(att["job_id"])
+    """Bring one submitted attempt up to date. Returns whether its state changed. A record from Subfleet
+    of the wrong JSON type (the job id, the show record, its job row, the list of lane rows or a row in
+    it), or an answering lane whose row names no lane of this job, fails the attempt (`MALFORMED`)
+    instead of stopping the tick."""
+    job_id = att.get("job_id")
+    if not isinstance(job_id, str):
+        return _malformed(att)  # an id that is not text names no job to ask Subfleet about
+    info = show(job_id)
     if info is None:
         return False
-    job = info.get("job") or {}
+    job = info.get("job") if isinstance(info, dict) else None
+    job = {} if job is None and isinstance(info, dict) else job
+    if not isinstance(job, dict) or not isinstance(job.get("state"), (str, type(None))):
+        return _malformed(att)
     if job.get("state") not in FINISHED:
         return False
-    att["job_state"], att["finished_at"] = job.get("state"), job.get("finished_at")
+    att["job_state"], att["finished_at"] = job["state"], timestamp(job.get("finished_at"))
     folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
     # Every lane that started, answered or not, shows its launch to the dry run that cleared the attempt.
-    att["lane_launch_shapes"] = lane_launches(info, folder)
-    done = [a for a in info.get("attempts", []) if a.get("state") == "succeeded"]
+    att["lane_launch_shapes"] = lane_launches(info, folder, job_id)
+    lanes = [] if info.get("attempts") is None else info["attempts"]
+    if not isinstance(lanes, list) or not all(isinstance(a, dict) for a in lanes):
+        return _malformed(att)
+    done = [a for a in lanes if a.get("state") == "succeeded"]
     if not done:
         # A job that ended before any lane started it (cancelled or expired in the queue) never ran.
-        att["state"] = "lost" if info.get("attempts") else "withdrawn"
+        att["state"] = "lost" if lanes else "withdrawn"
         return True
-    src = paths.JOBS / done[-1]["attempt_id"]
+    src = lane_folder(job_id, done[-1].get("attempt_id"))
+    if src is None:
+        return _malformed(att)  # no path is built from an id that names anything but a lane of this job
     folder.mkdir(parents=True, exist_ok=True)
-    for name in KEPT:
-        if (src / name).exists():
-            shutil.copyfile(src / name, folder / name)
-    stream = src / "stream.jsonl" if (src / "stream.jsonl").exists() else src / "stdout"
-    if stream.exists():
-        shutil.copyfile(stream, folder / "stream.jsonl")
+    for source, name in [*((src / n, n) for n in KEPT), (_stream(src), "stream.jsonl")]:
+        try:
+            if source.is_file():
+                shutil.copyfile(source, folder / name)
+        except OSError:
+            continue  # a record that cannot be copied is missing to the audit, which then fails the attempt
     att["lane_id"] = done[-1].get("lane_id")
     att.update(judge(row, folder, att.get("prompt_sha256")))
     return True
@@ -307,7 +524,7 @@ def answer_rows(row: dict, att: dict) -> list[dict]:
             rec.update(
                 attempt=att["attempt"], question=q, key=key, value=repr(answer_value(q, v)),
                 repaired=int(bool(att.get("repairs"))), prior_read=int(bool(att.get("prior_key"))),
-                canary=int(bool(att.get("canary"))), job_id=att["job_id"],
+                canary=int(bool(att.get("canary"))), job_id=public_job_id(att.get("job_id")),
             )  # fmt: skip
             if q in QUANTITY:
                 rec.update(dict(zip(QUANTILE_KEYS, (repr(float(x)) for x in v))))
@@ -331,13 +548,13 @@ def write_tables() -> tuple[int, int]:
         for att in meta["attempts"]:
             attempts.append(
                 {
-                    "context": r["context"], "attempt": att["attempt"], "job_id": att.get("job_id", ""),
+                    "context": r["context"], "attempt": att["attempt"], "job_id": public_job_id(att.get("job_id")),
                     "state": att["state"], "problems": " | ".join(att.get("problems") or []),
                     "tool_calls": att.get("tool_calls", ""), "model_served": att.get("model_served") or "",
                     "attested": att.get("attested", ""), "lead_sha256": att.get("lead_sha256") or "",
                     "repairs": att.get("repairs", ""), "prior_key": att.get("prior_key") or "",
                     "canary": att.get("canary", ""), "dispatched_at": att.get("dispatched_at", ""),
-                    "finished_at": att.get("finished_at") or "",
+                    "finished_at": timestamp(att.get("finished_at")) or "",
                 }  # fmt: skip
             )
             if att["state"] == "passed":
@@ -401,9 +618,17 @@ def short_key(key: str) -> str:
     return key[: key.find("-") + 13]
 
 
+def _text_lines(text: str) -> list[str]:
+    """A text as the reading sheet shows it: each of its lines after `TEXT_PREFIX`, with any other control
+    character written out as `\\xNN`, so nothing in a text starts a line of its own or moves the cursor."""
+    return [TEXT_PREFIX + _CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", part) for part in text.splitlines() or [""]]
+
+
 def reading_sheet() -> str:
     """What `cutoff flags` prints: the reader's rule, the public reason codes, then each text with its
-    key, count and decision under its rubric's heading. Nothing names a text's arm, share, model or answer."""
+    key, count and decision under its rubric's heading. Nothing names a text's arm, share, model or answer.
+    Each line of a text starts with `TEXT_PREFIX` (`_text_lines`), so no text can pass for a heading or a
+    key line."""
     lines = [READING_RULE, "", "File each text with --clean or --contaminated and its key, --code naming one public "
              "reason below, --reason in your own words (it stays private) and --reader."]  # fmt: skip
     for decision, codes in REASON_CODES.items():
@@ -413,7 +638,7 @@ def reading_sheet() -> str:
         lines += ["", heading]
         for key, rec in sorted(texts.items()):
             if rec["rubric"] == rubric:
-                lines += ["", f"{short_key(key)}  x{rec['count']}  {rec['decision'] or 'unread'}", f"    {rec['text']}"]
+                lines += ["", f"{short_key(key)}  x{rec['count']}  {rec['decision'] or 'unread'}", *_text_lines(rec["text"])]
     return "\n".join(lines) + "\n"
 
 
@@ -421,41 +646,44 @@ def decide(key_prefix: str, decision: str, reason: str, reader: str = "", *, cod
     """File a reading decision for the one flagged text whose key starts with `key_prefix`. The public
     record takes `code`, one of the decision's fixed reasons (`REASON_CODES`), and `reader`, the model
     that read the text and its Subfleet job when a lane read it. `reason`, the reader's own words, goes
-    to the private record beside the text, since it can quote it."""
-    texts = flagged()
-    matches = [k for k in texts if k.startswith(key_prefix)]
-    if len(matches) != 1:
-        print(f"{len(matches)} flagged texts match {key_prefix!r}")
-        return 1
-    key = matches[0]
-    filed = prior_decisions()
-    if key in filed:
-        print(f"{short_key(key)} already has the decision {filed[key]!r}; a filed decision stands")
-        return 1
-    if code not in REASON_CODES.get(decision, {}):
-        print(f"name the public reason with --code, one of: {', '.join(REASON_CODES.get(decision, {}))}")
-        return 1
-    if not reason.strip():
-        print("give a reason in your own words; it stays private")
-        return 1
-    if not READER.fullmatch(reader or ""):
-        print(f"name the reader with --reader: {audit.CLAUDE_MODEL}, and `, Subfleet job <job id>` when a lane read it")
-        return 1
-    private = paths.PRIVATE / "review" / "prior_context_texts.csv"
-    trows = []
-    if private.exists():
-        with private.open() as f:
-            trows = [r for r in csv.DictReader(f) if r["key"] != key]
-    trows.append({"key": key, "text": texts[key]["text"], "reason": reason})
-    store.write_atomic(private, _csv(["key", "text", "reason"], trows))
-    rows = []
-    if PRIOR_REVIEW.exists():
-        with PRIOR_REVIEW.open() as f:
-            rows = list(csv.DictReader(f))
-    rows.append({"key": key, "decision": decision, "reason": code, "reader": reader, "read_at": store.now()})
-    PRIOR_REVIEW.parent.mkdir(exist_ok=True)
-    store.write_atomic(PRIOR_REVIEW, _csv(["key", "decision", "reason", "reader", "read_at"], rows))
-    return 0
+    to the private record beside the text, since it can quote it. The filing holds the store's lock from
+    its check to its last write, so no second filing or tick comes between them."""
+    with store.lock():
+        texts = flagged()
+        matches = [k for k in texts if k.startswith(key_prefix)]
+        if len(matches) != 1:
+            print(f"{len(matches)} flagged texts match {key_prefix!r}")
+            return 1
+        key = matches[0]
+        filed = prior_decisions()
+        if key in filed:
+            print(f"{short_key(key)} already has the decision {filed[key]!r}; a filed decision stands")
+            return 1
+        if code not in REASON_CODES.get(decision, {}):
+            print(f"name the public reason with --code, one of: {', '.join(REASON_CODES.get(decision, {}))}")
+            return 1
+        if not reason.strip():
+            print("give a reason in your own words; it stays private")
+            return 1
+        if not READER.fullmatch(reader or ""):
+            print(f"name the reader with --reader: {audit.CLAUDE_MODEL}, and `, Subfleet job <job id>` when a lane "
+                  "read it")
+            return 1
+        private = paths.PRIVATE / "review" / "prior_context_texts.csv"
+        trows = []
+        if private.exists():
+            with private.open() as f:
+                trows = [r for r in csv.DictReader(f) if r["key"] != key]
+        trows.append({"key": key, "text": texts[key]["text"], "reason": reason})
+        store.write_atomic(private, _csv(["key", "text", "reason"], trows))
+        rows = []
+        if PRIOR_REVIEW.exists():
+            with PRIOR_REVIEW.open() as f:
+                rows = list(csv.DictReader(f))
+        rows.append({"key": key, "decision": decision, "reason": code, "reader": reader, "read_at": store.now()})
+        PRIOR_REVIEW.parent.mkdir(exist_ok=True)
+        store.write_atomic(PRIOR_REVIEW, _csv(["key", "decision", "reason", "reader", "read_at"], rows))
+        return 0
 
 
 def status_table() -> str:

@@ -724,6 +724,8 @@ def test_a_job_that_retention_archived_is_restored_and_read_from_its_rows(monkey
             return SimpleNamespace(returncode=1, stdout="", stderr=f"subfleet: unknown job {job_id}")
         assert cmd == ["subfleet", "retention", "restore", job_id]
         (paths.JOBS / job_id / "a1").mkdir(parents=True)
+        for name, text in (("launch.json", "{}"), ("finalization.json", "{}"), ("prompt.sent.md", "MOCK\n"), ("stream.jsonl", "{}\n")):
+            (paths.JOBS / job_id / "a1" / name).write_text(text)  # a restore counts once every file collect reads is back
         return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
