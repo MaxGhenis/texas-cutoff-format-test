@@ -330,9 +330,11 @@ def test_a_complete_analysis_counts_the_design_from_the_public_tables_and_checks
 
     rows = mock_rows(sd=1.0)
     stopped = next(r["context"] for r in rows if r["wave"] == 2)
-    public_tables(monkeypatch, rows, {stopped: "failed"})
+    rows = [r for r in rows if r["context"] != stopped]  # a stopped context has no answer rows
+    public_tables(monkeypatch, rows, {})
     with (paths.OUTPUTS / "attempts.csv").open("a") as fh:  # three failed answers stop a context
-        fh.write(f"{stopped},2,,failed,,,,,,,,,,\n{stopped},3,,failed,,,,,,,,,,\n")
+        w = csv.DictWriter(fh, fieldnames=collect.ATTEMPT_COLUMNS, extrasaction="ignore")
+        w.writerows({"context": stopped, "attempt": k, "state": "failed"} for k in (1, 2, 3))
     # Every context at three a share has finished, but the replicate rule left no record: still interim.
     assert A.main() == 0
     both = json.loads((paths.OUTPUTS / "results.json").read_text())
@@ -358,6 +360,142 @@ def test_a_complete_analysis_counts_the_design_from_the_public_tables_and_checks
     rec = A.replicate_record(3)
     lines = "\n".join(A._standing_lines({"design": out["design"], "replicate_rule": rec, "complete": False}))
     assert rec["agree"] is False and "but wave 1's answers give" in lines and "**INTERIM.**" in lines
+
+
+def test_a_finished_run_whose_record_disagrees_with_the_rule_reads_interim(monkeypatch):
+    """The review's case: every base context has finished, but the record says three where wave 1's
+    answers give four or more. `main` itself, not a hand-built result, must call the run interim."""
+    import json
+
+    public_tables(monkeypatch, mock_rows(sd=10.0), {})
+    rule = A.rule_now()[0]
+    assert rule >= 4
+    (paths.OUTPUTS / "replicates.json").write_text(json.dumps({"replicates": 3, "decided_at": "MOCK-time"}))
+    assert A.main() == 0
+    both = json.loads((paths.OUTPUTS / "results.json").read_text())
+    assert both["main"]["design"]["open"] == 0 and both["main"]["replicate_rule"]["agree"] is False
+    assert both["main"]["complete"] is False and both["strict"]["complete"] is False
+    text = (paths.OUTPUTS / "results.md").read_text()
+    assert "**INTERIM.** The replicate rule's record is missing or disagrees with the rule." in text
+    assert f"**The replicate rule's record says 3 (decided MOCK-time), but wave 1's answers give {rule}.**" in text
+
+
+# ------------------------------------------------------------------- one coherent reading of the tables
+
+LATE = tuple(f"opus-1.sol.alone.dem_50.5.r{k}" for k in (1, 2, 3))  # one cell of one file, the last to pass
+
+
+def write_public(rows, live=()):
+    """MOCK outputs/answers.csv from `rows`, and outputs/attempts.csv with one attempt per base context of
+    the design: `submitted` for the contexts in `live`, `passed` for the rest."""
+    from cutoff import store
+
+    with (paths.OUTPUTS / "answers.csv").open("w") as fh:
+        w = csv.DictWriter(fh, fieldnames=collect.ANSWER_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        w.writerows(rows)
+    with (paths.OUTPUTS / "attempts.csv").open("w") as fh:
+        w = csv.DictWriter(fh, fieldnames=collect.ATTEMPT_COLUMNS, extrasaction="ignore")
+        w.writeheader()
+        for r in store.design_rows():
+            if r["replicate"] <= design.R_BASE:
+                w.writerow({"context": r["context"], "attempt": 1, "state": "submitted" if r["context"] in live else "passed"})
+
+
+def late_effect_rows():
+    """MOCK answers with a 4-point alone-minus-grid ERCOT difference everywhere, and a far larger one on
+    the file whose last cell passes late: with that file, the difference crosses the margin."""
+    rows = mock_rows({"alone": {ERCOT: -4.0}}, sd=1.0)
+    for r in rows:
+        if r["file"] == "opus-1" and r["family"] == "sol" and r["arm"] == "alone" and r["question"] == ERCOT:
+            r["value"] -= 40.0 if r["key"] in KEYS[3:] else 0.0
+    return rows
+
+
+def test_a_collection_during_the_analysis_cannot_mix_two_states_into_a_final_report(monkeypatch):
+    """The review's case: the final collection lands between the main and strict calculations. Before it,
+    three contexts of one file still run and that file drops out of the ERCOT difference; after it, every
+    context has passed. Every answer qualifies for strict, so main and strict must count the same
+    contexts, and a run that saw open contexts must not call itself complete."""
+    import json
+
+    settled = late_effect_rows()
+    public_tables(monkeypatch, settled)
+    (paths.OUTPUTS / "replicates.json").write_text(json.dumps({"replicates": 3, "decided_at": "MOCK-time"}))
+    write_public([r for r in settled if r["context"] not in LATE], live=LATE)
+    assert A.rule_now()[0] == 3
+    real, calls = A.analyze, []
+
+    def analyze_then_collect(rows, reference):
+        out = real(rows, reference)
+        if not calls:
+            write_public(settled)  # the final collection
+        calls.append(1)
+        return out
+
+    monkeypatch.setattr(A, "analyze", analyze_then_collect)
+    assert A.main() == 0
+    both = json.loads((paths.OUTPUTS / "results.json").read_text())
+    assert both["main"]["contexts"] == both["strict"]["contexts"] == 1245
+    assert both["main"]["complete"] is False and both["main"]["design"]["live"] == 3
+    assert both["main"]["pooled"][ERCOT]["differences"]["alone-grid"]["n"] == 15
+    text = (paths.OUTPUTS / "results.md").read_text()
+    assert "**INTERIM.** 3 contexts remain open (0 due, 3 running, 0 awaiting the reading)." in text
+    # The next run reads the settled tables whole: the registered result, with the late file counted.
+    monkeypatch.setattr(A, "analyze", real)
+    assert A.main() == 0
+    both = json.loads((paths.OUTPUTS / "results.json").read_text())
+    d = both["main"]["pooled"][ERCOT]["differences"]["alone-grid"]
+    assert both["main"]["complete"] is True and d["n"] == 16 and d["verdict"] == "different"
+    assert both["strict"]["pooled"][ERCOT]["differences"]["alone-grid"]["verdict"] == "different"
+
+
+def test_a_passed_attempt_without_its_full_answer_rows_leaves_the_run_interim(monkeypatch):
+    """Tables from two collections, or a table cut short, can show every context finished while the
+    answers table lacks a passed attempt's answers or holds answers no passed attempt gave. Completion
+    needs one row for each question at each of a passed attempt's keys, and no other row."""
+    import json
+
+    rows = mock_rows(sd=1.0)
+    public_tables(monkeypatch, rows)
+    (paths.OUTPUTS / "replicates.json").write_text(json.dumps({"replicates": 3, "decided_at": "MOCK-time"}))
+
+    def run_main():
+        assert A.main() == 0
+        return json.loads((paths.OUTPUTS / "results.json").read_text())["main"], (paths.OUTPUTS / "results.md").read_text()
+
+    write_public(rows)
+    out, text = run_main()
+    assert out["complete"] is True
+    assert out["tables"] == {"passed_attempts": 1248, "attempts_with_wrong_rows": 0, "rows_without_attempt": 0}
+    # Answers from before the final collection beside attempts from after it.
+    write_public([r for r in rows if r["context"] not in LATE])
+    out, text = run_main()
+    assert out["design"]["open"] == 0 and out["replicate_rule"]["agree"] is True
+    assert out["complete"] is False and out["tables"]["attempts_with_wrong_rows"] == 3
+    assert ("**INTERIM.** The answer and attempt tables disagree (3 passed attempts lack their answer rows or repeat one, "
+            "0 answer rows come from no passed attempt).") in text  # fmt: skip
+    # One passed grid attempt lost one row; another holds one twice.
+    grid = [i for i, r in enumerate(rows) if r["arm"] == "grid"]
+    write_public([r for i, r in enumerate(rows) if i != grid[0]] + [rows[grid[-1]]])
+    out, _ = run_main()
+    assert out["complete"] is False and out["tables"]["attempts_with_wrong_rows"] == 2
+    # Answers from after the final collection beside attempts from before it.
+    write_public(rows, live=LATE)
+    out, _ = run_main()
+    assert out["complete"] is False and out["tables"]["rows_without_attempt"] == 3 * len(QUESTIONS)
+
+
+def test_collection_replaces_each_public_table_whole(monkeypatch):
+    """A reader never meets a table half written: `collect` writes each through a temporary file and a
+    rename."""
+    from cutoff import store
+
+    written, real = [], store.write_atomic
+    monkeypatch.setattr(store, "write_atomic", lambda path, text: written.append(path.name) or real(path, text))
+    monkeypatch.setattr(store, "design_rows", lambda: [])
+    assert collect.write_tables() == (0, 0)
+    assert sorted(written) == ["answers.csv", "attempts.csv"]
 
 
 def test_the_rule_picks_the_most_replicates_when_wave_1_holds_too_few_answers(monkeypatch):

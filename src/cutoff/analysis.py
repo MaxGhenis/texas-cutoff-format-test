@@ -30,9 +30,11 @@ verdicts read equivalent and, on both primary questions, the unadjusted 90% inte
 grid lies inside the margin; otherwise those jumps beside the alone arm's pooled jumps from this test.
 
 **When it runs.** The registered analysis runs once, when no context of the design stays due, live or
-in review (`design_counts`, from the public tables) and the replicate rule's record exists and still
-agrees with the rule on wave 1's answers (`replicate_record`). `main` labels any other run INTERIM, so
-a skipped rule or an edited record cannot yield a registered result.
+in review (`design_counts`, from the public tables), the answers table holds exactly the answers of
+the attempts the attempts table marks passed (`table_agreement`), and the replicate rule's record
+exists and still agrees with the rule on wave 1's answers (`replicate_record`). `main` reads each
+table once (`read_tables`) and takes every number from that reading. It labels any other run INTERIM,
+so a skipped rule, an edited record or tables from two collections cannot yield a registered result.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ from __future__ import annotations
 import csv
 import json
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 from scipy import stats
@@ -58,17 +60,24 @@ def load(path=None, max_replicate: int | None = None, strict: bool = False, wave
     """The answer rows that count: replicates up to `max_replicate`; with `strict`, no repaired answer
     and none whose prior_context needed the reading."""
     path = path or paths.OUTPUTS / "answers.csv"
-    out = []
     with open(path) as f:
-        for r in csv.DictReader(f):
-            r["replicate"], r["wave"], r["value"] = int(r["replicate"]), int(r["wave"]), float(r["value"])
-            if max_replicate is not None and r["replicate"] > max_replicate:
-                continue
-            if wave is not None and r["wave"] != wave:
-                continue
-            if strict and (r["repaired"] == "1" or r["prior_read"] == "1"):
-                continue
-            out.append(r)
+        rows = list(csv.DictReader(f))
+    for r in rows:
+        r["replicate"], r["wave"], r["value"] = int(r["replicate"]), int(r["wave"]), float(r["value"])
+    return select(rows, max_replicate, strict, wave)
+
+
+def select(rows: list[dict], max_replicate: int | None = None, strict: bool = False, wave: int | None = None) -> list[dict]:
+    """The rows of `load` that count, as `load` picks them, from rows already read."""
+    out = []
+    for r in rows:
+        if max_replicate is not None and r["replicate"] > max_replicate:
+            continue
+        if wave is not None and r["wave"] != wave:
+            continue
+        if strict and (r["repaired"] == "1" or r["prior_read"] == "1"):
+            continue
+        out.append(r)
     return out
 
 
@@ -315,12 +324,12 @@ def first_batch_spread(rows: list[dict]) -> dict:
     return out
 
 
-def rule_now() -> tuple[int, dict | None, str | None]:
-    """The replicate rule on wave 1's answers as `outputs/answers.csv` holds them: the number it picks,
-    the spreads it measured, and why it fell back to the most replicates (None when it did not). With
-    too few answers to measure a spread, the rule picks the most, as it does when no number meets the
-    target."""
-    rows = load(wave=1, max_replicate=design.R_BASE)
+def rule_now(answers: list[dict] | None = None) -> tuple[int, dict | None, str | None]:
+    """The replicate rule on wave 1's answers as `outputs/answers.csv` holds them, or as `answers`, rows
+    already read from it: the number it picks, the spreads it measured, and why it fell back to the most
+    replicates (None when it did not). With too few answers to measure a spread, the rule picks the
+    most, as it does when no number meets the target."""
+    rows = select(load() if answers is None else answers, max_replicate=design.R_BASE, wave=1)
     try:
         spread = first_batch_spread(rows)
     except ValueError as exc:
@@ -354,12 +363,14 @@ def write_replicates() -> int:
         print(f"the first batch has not finished: {open_} of {len(wave1)} contexts still running or awaiting a reading")
         return 1
     # The spreads come from outputs/answers.csv: it has to hold every wave-1 context the store has passed.
+    # One reading of the table serves both the check and the rule.
     passed = {r["context"] for r, st in zip(wave1, status) if st == "passed"}
-    in_table = {row["context"] for row in load(wave=1)}
+    answers = load(wave=1)
+    in_table = {row["context"] for row in answers}
     if passed != in_table:
         print(f"outputs/answers.csv holds {len(in_table)} wave-1 contexts and the store has passed {len(passed)}: run `cutoff collect` first")
         return 1
-    r, spread, fallback = rule_now()
+    r, spread, fallback = rule_now(answers)
     record = {
         "replicates": r,
         "decided_at": store.now(),
@@ -405,6 +416,10 @@ def _standing_lines(result: dict) -> list[str]:
                        f"running, {d['review']} awaiting the reading)")  # fmt: skip
         if rr["recorded"] is None or not rr["agree"]:
             why.append("the replicate rule's record is missing or disagrees with the rule")
+        t = result.get("tables")
+        if t and (t["attempts_with_wrong_rows"] or t["rows_without_attempt"]):
+            why.append(f"the answer and attempt tables disagree ({t['attempts_with_wrong_rows']} passed attempts lack their "
+                       f"answer rows or repeat one, {t['rows_without_attempt']} answer rows come from no passed attempt)")  # fmt: skip
         lines += [f"**INTERIM.** {'; '.join(why).capitalize()}. The registered analysis runs once, when no context "
                   "stays open and the rule's record stands; nothing below is a registered result.", ""]  # fmt: skip
     lines.append(f"The design at {rr['used']} contexts a share: {d['passed']} passed, {d['stopped']} stopped, "
@@ -516,21 +531,56 @@ def report(result: dict, strict: dict | None = None, reg: dict | None = None) ->
     return "\n".join(lines) + "\n"
 
 
-def replicates_used() -> int:
-    p = paths.DESIGN / "replicates.json"
-    return int(json.loads(p.read_text())["replicates"]) if p.exists() else design.R_BASE
-
-
-def design_counts(r: int) -> dict:
-    """Where every context of the design stands, up to `r` contexts a share, from the public tables
-    (`design/contexts.csv` and `outputs/attempts.csv`), so a reader without the private store gets the
-    same counts. `open` counts the contexts still due, live or awaiting the reading."""
-    attempts: dict = defaultdict(list)
+def attempt_states() -> dict[str, list[dict]]:
+    """{context: [{attempt, state}]} from `outputs/attempts.csv`; empty before any attempt."""
+    out: dict = defaultdict(list)
     path = paths.OUTPUTS / "attempts.csv"
     if path.exists():
         with path.open() as f:
             for row in csv.DictReader(f):
-                attempts[row["context"]].append({"state": row["state"]})
+                out[row["context"]].append({"attempt": row["attempt"], "state": row["state"]})
+    return dict(out)
+
+
+def read_tables() -> dict:
+    """One reading of the public tables the analysis rests on: every answer row, each context's
+    attempts and the replicate rule's record. `main` takes the main and strict analyses, the rule and
+    the completion check from this one reading, so a collection that runs meanwhile cannot give them
+    two different states."""
+    p = paths.DESIGN / "replicates.json"
+    return {"answers": load(), "attempts": attempt_states(), "record": json.loads(p.read_text()) if p.exists() else None}
+
+
+def table_agreement(answers: list[dict], attempts: dict) -> dict:
+    """Whether the answers table holds exactly the passed attempts' answers: one row for each question at
+    each key of every attempt the attempts table marks passed, and no other row. `collect` writes both
+    tables from one state of the store and a passed attempt's answer never changes, so the two tables
+    agree exactly when they show one collection, whichever of them was read first."""
+    contexts = {row["context"]: row for row in store.design_rows()}
+    passed = {(c, str(a["attempt"])) for c, atts in attempts.items() for a in atts if a["state"] == "passed"}
+    held: dict = defaultdict(Counter)
+    for r in answers:
+        held[(r["context"], str(r["attempt"]))][(r["question"], r["key"])] += 1
+    wrong = 0
+    for c, a in passed:
+        row = contexts.get(c)
+        keys = () if row is None else KEYS if row["arm"] == "grid" else (row["cell"],)
+        wrong += row is None or held.get((c, a)) != Counter((q, k) for q in QUESTIONS for k in keys)
+    stray = sum(sum(n.values()) for at, n in held.items() if at not in passed)
+    return {"passed_attempts": len(passed), "attempts_with_wrong_rows": wrong, "rows_without_attempt": stray}
+
+
+def replicates_used(record: dict | None) -> int:
+    """The number of contexts a share the analysis counts: the rule's record, or the base before it."""
+    return int(record["replicates"]) if record else design.R_BASE
+
+
+def design_counts(r: int, attempts: dict | None = None) -> dict:
+    """Where every context of the design stands, up to `r` contexts a share, from the public tables
+    (`design/contexts.csv` and `outputs/attempts.csv`, or `attempts` read from it), so a reader without
+    the private store gets the same counts. `open` counts the contexts still due, live or awaiting the
+    reading."""
+    attempts = attempt_states() if attempts is None else attempts
     counts = dict.fromkeys(("passed", "stopped", "due", "live", "review"), 0)
     for row in store.design_rows():
         if row["replicate"] <= r:
@@ -539,23 +589,17 @@ def design_counts(r: int) -> dict:
     return counts
 
 
-def replicate_record(r: int) -> dict:
+def replicate_record(r: int, tables: dict | None = None) -> dict:
     """The number of contexts a share this analysis uses, beside what the rule's record says and what
-    the rule gives on wave 1's answers now. They agree unless someone skipped the rule or edited its
-    record."""
-    p = paths.DESIGN / "replicates.json"
-    recorded = json.loads(p.read_text()) if p.exists() else None
+    the rule gives on wave 1's answers now, all from `tables` (`read_tables`). They agree unless someone
+    skipped the rule or edited its record."""
+    tables = read_tables() if tables is None else tables
+    recorded, attempts = tables["record"], tables["attempts"]
     wave1 = [row for row in store.design_rows() if row["wave"] == 1 and row["replicate"] <= design.R_BASE]
-    attempts: dict = defaultdict(list)
-    path = paths.OUTPUTS / "attempts.csv"
-    if path.exists():
-        with path.open() as f:
-            for row in csv.DictReader(f):
-                attempts[row["context"]].append({"state": row["state"]})
     states = [store.summary({"context": row["context"], "attempts": attempts.get(row["context"], [])})["status"] for row in wave1]
     ran = any(attempts.get(row["context"]) for row in wave1)
     finished = ran and not any(s in ("due", "live", "review") for s in states)
-    now = rule_now()[0] if finished else None
+    now = rule_now(tables["answers"])[0] if finished else None
     return {
         "used": r,
         "recorded": recorded["replicates"] if recorded else None,
@@ -568,17 +612,23 @@ def replicate_record(r: int) -> dict:
 
 def main() -> int:
     reference = json.loads((paths.DESIGN / "reference.json").read_text())
-    r = replicates_used()
-    result = analyze(load(max_replicate=r), reference)
-    strict = analyze(load(max_replicate=r, strict=True), reference)
+    # One reading of the public tables gives every number below: main, strict, the rule and the
+    # completion check never see two states, even when a collection runs meanwhile.
+    tables = read_tables()
+    r = replicates_used(tables["record"])
+    result = analyze(select(tables["answers"], max_replicate=r), reference)
+    strict = analyze(select(tables["answers"], max_replicate=r, strict=True), reference)
     result["replicates"] = r
-    result["design"] = design_counts(r)
-    result["replicate_rule"] = replicate_record(r)
-    # Complete: no counted context stays open, and the number of contexts a share stands on the rule's
-    # own record, which still agrees with the rule. A missing or edited record leaves the run interim.
-    rule = result["replicate_rule"]
-    result["complete"] = result["design"]["open"] == 0 and rule["recorded"] is not None and rule["agree"]
-    for key in ("replicates", "design", "replicate_rule", "complete"):
+    result["design"] = design_counts(r, tables["attempts"])
+    result["replicate_rule"] = replicate_record(r, tables)
+    result["tables"] = table_agreement(tables["answers"], tables["attempts"])
+    # Complete: no counted context stays open, the answers table holds exactly the passed attempts'
+    # answers, and the number of contexts a share stands on the rule's own record, which still agrees
+    # with the rule. Tables from two collections, or a missing or edited record, leave the run interim.
+    rule, agree = result["replicate_rule"], result["tables"]
+    rows_agree = not agree["attempts_with_wrong_rows"] and not agree["rows_without_attempt"]
+    result["complete"] = result["design"]["open"] == 0 and rows_agree and rule["recorded"] is not None and rule["agree"]
+    for key in ("replicates", "design", "replicate_rule", "tables", "complete"):
         strict[key] = result[key]
     reg = registration.changes()
     paths.OUTPUTS.mkdir(exist_ok=True)

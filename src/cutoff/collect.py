@@ -267,8 +267,10 @@ def write_tables() -> tuple[int, int]:
             if att["state"] == "passed":
                 answers += answer_rows(r, att)
     paths.OUTPUTS.mkdir(exist_ok=True)
-    (paths.OUTPUTS / "answers.csv").write_text(_csv(ANSWER_COLUMNS, answers))
-    (paths.OUTPUTS / "attempts.csv").write_text(_csv(ATTEMPT_COLUMNS, attempts))
+    # Each table replaces the old one whole, so a reader never meets one half written; `analysis` checks
+    # that the two it read show one collection.
+    store.write_atomic(paths.OUTPUTS / "answers.csv", _csv(ANSWER_COLUMNS, answers))
+    store.write_atomic(paths.OUTPUTS / "attempts.csv", _csv(ATTEMPT_COLUMNS, attempts))
     return len(answers), len(attempts)
 
 

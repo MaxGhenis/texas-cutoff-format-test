@@ -106,9 +106,11 @@ def table() -> str:
         f"{stats.t.ppf(0.95, design.N_FILES - 1):.2f} standard errors, stays under it: a standard error below "
         f"{t_margin / stats.t.ppf(0.95, design.N_FILES - 1):.3f} points. With six contexts a cell and no spread across "
         "files, that needs a within-cell spread below "
-        f"{t_margin / stats.t.ppf(0.95, design.N_FILES - 1) * math.sqrt(16 * 2 * 6 / (2 * design.SUM_W2)):.2f} points, "
-        "if a grid context's six answers vary independently. Grid answers that move together, as when a "
-        "context shifts all six by one amount, give that context's jump less spread, and the limit rises. "
+        f"{t_margin / stats.t.ppf(0.95, design.N_FILES - 1) * math.sqrt(16 * 2 * 6 / (2 * design.SUM_W2)):.2f} points "
+        "under two assumptions: a grid context's six answers vary independently, and an answer at a cell "
+        "spreads as much in the grid arm as in the isolated arms. The limit rises when grid answers move "
+        "together, as when a context shifts all six by one amount, or spread less than isolated answers, since "
+        "either gives a grid context's jump less spread. It falls when grid answers spread more. "
         "Because its equivalence test needs so small a standard error, we give Talarico's share no verdict "
         "and report its differences with their intervals.",
     ]
