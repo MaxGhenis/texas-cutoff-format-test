@@ -166,7 +166,7 @@ def test_the_analysis_reports_changed_files_and_never_a_clean_bill_without_a_lis
     mock_stamp()
     assert registration.describe(registration.changes()) == [
         "Registration: the list matches its OpenTimestamps proof, which holds only a calendar's pending receipt, "
-        "with no Bitcoin attestation yet (checked offline).",
+        "with no Bitcoin attestation yet, so nothing in the proof dates the list yet (checked offline; no calendar asked).",
         "Every registered file matches the list, and the list covers every registered file.",
     ]
 

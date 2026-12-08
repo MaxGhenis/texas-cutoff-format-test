@@ -260,8 +260,9 @@ def describe(ch: dict) -> list[str]:
         lines = [f"Registration: the list matches its OpenTimestamps proof, which holds {holds} (checked offline; "
                  f"`ots verify` checks {checked} against {'its' if several else 'that'} block's Merkle root)."]  # fmt: skip
     elif ch["stamped"]:
+        # A pending receipt carries no date, and this check asks no calendar: only a Bitcoin attestation dates the list.
         lines = [f"Registration: the list matches its OpenTimestamps proof, which holds only {receipts}, with no Bitcoin "
-                 "attestation yet (checked offline)."]  # fmt: skip
+                 "attestation yet, so nothing in the proof dates the list yet (checked offline; no calendar asked)."]  # fmt: skip
     else:
         lines = ["Registration: NOT STAMPED: " + "; ".join(ch.get("stamp_problems") or ["no proof"]) + "."]
     if not ch["changed"]:

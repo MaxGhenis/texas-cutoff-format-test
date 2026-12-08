@@ -83,8 +83,8 @@ def test_a_faulty_dry_run_fails_with_its_reason(family, final, sent, problem):
 def test_a_dry_run_that_reports_prior_context_waits_for_the_blinded_reading(lanes, decision, state):
     dryrun.main(family="opus", show=lambda job_id: None)
     text = "MOCK: a system prompt about tools"
-    write_attempt(paths.JOBS / "MOCK-job" / "MOCK-att", "opus", f'```json\n{{"product": 391, "prior_context": "{text}"}}\n```')
-    shows = {"MOCK-1": {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/MOCK-att"}]}}
+    write_attempt(paths.JOBS / "MOCK-1" / "a1", "opus", f'```json\n{{"product": 391, "prior_context": "{text}"}}\n```')
+    shows = {"MOCK-1": {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-1/a1"}]}}
     dryrun.main(family="opus", show=shows.get)
     att = dryrun.read_meta("opus")["attempts"][0]
     assert att["state"] == "review" and dryrun.standing("opus") == "review" and not dryrun.passed("opus")
@@ -167,9 +167,9 @@ def test_a_held_dry_run_waits_for_a_person(lanes, capsys):
 
 def test_collect_judges_a_finished_dry_run_and_requeues_a_withdrawn_one(lanes):
     dryrun.main(show=lambda job_id: None)
-    write_attempt(paths.JOBS / "MOCK-job" / "MOCK-att", "opus", GOOD)
+    write_attempt(paths.JOBS / "MOCK-1" / "a1", "opus", GOOD)
     shows = {
-        "MOCK-1": {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/MOCK-att"}]},
+        "MOCK-1": {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-1/a1"}]},
         "MOCK-2": {"job": {"state": "cancelled"}, "attempts": []},
     }
     dryrun.main(show=shows.get)
@@ -211,11 +211,11 @@ def test_again_needs_a_family(lanes):
 
 def test_a_collected_dry_run_keeps_what_a_context_keeps_and_publishes_no_lane(lanes):
     dryrun.main(family="sol", show=lambda job_id: None)
-    src = paths.JOBS / "MOCK-job" / "MOCK-att"
+    src = paths.JOBS / "MOCK-1" / "a1"
     write_attempt(src, "sol", GOOD)
     (src / "exit.json").write_text("{}")
     show = {"job": {"state": "succeeded", "finished_at": "2026-11-20T10:00:00Z"},
-            "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/MOCK-att", "lane_id": "MOCK-lane"}]}  # fmt: skip
+            "attempts": [{"state": "succeeded", "attempt_id": "MOCK-1/a1", "lane_id": "MOCK-lane"}]}  # fmt: skip
     dryrun.main(family="sol", show=lambda job_id: show)
     att = dryrun.read_meta("sol")["attempts"][0]
     assert (att["state"], att["lane_id"], att["job_state"], att["finished_at"]) == ("passed", "MOCK-lane", "succeeded", "2026-11-20T10:00:00Z")
@@ -259,7 +259,8 @@ def test_a_pass_counts_only_for_the_launch_and_prompt_it_tried(lanes, monkeypatc
 
 def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing(lanes):
     """An earlier launch's dry run still gets collected when its job ends, judged against the prompt
-    its job was given, and keeps the state it earned. Nothing of it holds the model or reaches the reading."""
+    its job was given, and keeps the state it earned. Its text never reaches the reading, and this launch,
+    which has a passed dry run, holds nothing (tests/test_r3_dryrun.py covers an earlier launch that holds)."""
     earlier = "MOCK-earlier-launch"
     old_prompt = "<!-- subfleet:headless -->\nMOCK earlier dry-run prompt\n"
     key = audit.prior_key("MOCK: an earlier text", "dryrun")
@@ -289,7 +290,8 @@ def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing
     assert (kept / "final.md").read_text() == GOOD and (kept / "prompt.submitted.md").read_text() == old_prompt
     assert atts[5]["problems"] == ["the prompt this dry run's job was given is not on record"] and atts[5]["prompt_sha256"] is None
     assert key not in collect.flagged()  # an earlier text never reaches the reading
-    # The earlier pass, the earlier contaminated flag and the earlier failures hold and release nothing.
+    # The earlier launch has a passed dry run, so its contaminated flag and its failures hold nothing; its pass
+    # counts for nothing under the current launch, so a new dry run goes out.
     assert atts[6]["signature"] == dryrun.signature("opus") and dryrun.standing("opus") == "live" and len(lanes) == 1
     public = json.loads((paths.OUTPUTS / "dryrun.json").read_text())["opus"]
     assert public["signature"] == dryrun.signature("opus")

@@ -76,7 +76,8 @@ MAX_FAILED = 2
 MAX_LOST = 3
 MAX_DRIFTED = 2  # passed dry runs that later contexts' launches left behind, before a person looks
 NAMESPACE = uuid.uuid5(design.NAMESPACE, "dryrun")
-# A finish time as Subfleet writes one; anything else is kept as no time. (collect.TIMESTAMP holds the same pattern.)
+# A finish time as Subfleet writes one; anything else is kept as no time. collect.TIMESTAMP holds the same
+# pattern (collect imports this module, so the pattern is written here too, and a test compares the two).
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})", re.ASCII)
 # Fixed problems for records of the wrong form; outputs/dryrun.json shows them, so they quote nothing.
 JOB_RECORD = "records: Subfleet's job record does not have the expected form"
@@ -417,10 +418,13 @@ def flagged_texts() -> dict[str, str]:
     return out
 
 
-def _job(info) -> tuple[dict, list[dict]] | None:
-    """Subfleet's job row and lane attempt rows from `show`, or None when one has the wrong JSON type: a job
-    or row that is not an object, attempts that are not a list, a state that is not text, or an answering
-    lane with no attempt id."""
+def _job(info, job_id) -> tuple[dict, list[dict]] | None:
+    """Subfleet's job row and lane attempt rows from `show`, or None when one has the wrong form: a job or
+    row that is not an object, attempts that are not a list, a state that is not text, or an answering
+    lane whose id names no lane of this job (`collect.lane_folder`), so no path is built from another
+    job's name."""
+    from .collect import lane_folder
+
     if not isinstance(info, dict):
         return None
     job = {} if info.get("job") is None else info["job"]
@@ -430,18 +434,18 @@ def _job(info) -> tuple[dict, list[dict]] | None:
     if any(x.get("state") is not None and not isinstance(x.get("state"), str) for x in [job, *lanes]):
         return None
     answered = [a.get("attempt_id") for a in lanes if a.get("state") == "succeeded"]
-    if not all(isinstance(aid, str) and aid for aid in answered):
+    if not all(lane_folder(job_id, aid) for aid in answered):
         return None
     return job, lanes
 
 
 def _gather(family: str, att: dict, lanes: list[dict], stale: bool) -> None:
     """Copy the answering lane's records into the private store and judge them."""
-    from .collect import KEPT
+    from .collect import KEPT, lane_folder
 
     done = [a for a in lanes if a.get("state") == "succeeded"]
     att["lane_id"] = done[-1].get("lane_id")
-    src = paths.JOBS / done[-1]["attempt_id"]
+    src = lane_folder(att["job_id"], done[-1]["attempt_id"])
     dest = folder() / family / f"a{att['attempt']}"
     dest.mkdir(parents=True, exist_ok=True)
     for name in KEPT:
@@ -478,7 +482,7 @@ def collect(family: str, show) -> bool:
         info = show(att["job_id"])
         if info is None:
             continue
-        rows = _job(info)
+        rows = _job(info, att["job_id"])
         if rows is None:
             att.update(state="failed", problems=[JOB_RECORD])
             changed = True

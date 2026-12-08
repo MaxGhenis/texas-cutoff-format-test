@@ -395,8 +395,10 @@ RECEIPTS = [PendingAttestation(f"https://{name}.mock.invalid") for name in ("a",
 @pytest.mark.parametrize(
     "attestations, words",
     [
-        (RECEIPTS[:1], "only a calendar's pending receipt, with no Bitcoin attestation yet (checked offline)."),
-        (RECEIPTS, "only 3 pending calendar receipts, with no Bitcoin attestation yet (checked offline)."),
+        (RECEIPTS[:1], "only a calendar's pending receipt, with no Bitcoin attestation yet, so nothing in the proof dates "
+                       "the list yet (checked offline; no calendar asked)."),
+        (RECEIPTS, "only 3 pending calendar receipts, with no Bitcoin attestation yet, so nothing in the proof dates the "
+                   "list yet (checked offline; no calendar asked)."),
         ([BitcoinBlockHeaderAttestation(900001)],
          "a Bitcoin attestation at block 900001 (checked offline; `ots verify` checks it against that block's Merkle root)."),
         ([BitcoinBlockHeaderAttestation(900001), PendingAttestation("")],

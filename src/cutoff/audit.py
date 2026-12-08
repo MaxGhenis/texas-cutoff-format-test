@@ -57,6 +57,11 @@ CLAUDE_TOOLS = {"Read", "Glob", "Grep"}
 # What a Codex stream may hold besides its turn events: the model's messages and reasoning, and its own
 # to-do notes. Anything else (a command, a file change, a web search, an MCP call, an error) fails.
 CODEX_ITEMS = {"agent_message", "reasoning", "todo_list"}
+# The one error item that fails nothing: Codex's notice that a dropped connection came back over HTTPS.
+# The session, its prompt and its settings stay as they were, and the turn check still needs the turn to
+# complete. Codex writes the cause after the fixed words. Any other error item fails the context, such
+# as Codex's notice that it ignored a setting.
+CODEX_NOTICE = re.compile(r"Falling back from WebSockets to HTTPS transport\.[^\r\n]{0,200}")
 CODEX_FLAGS = (
     "--json",  # the stream this audit reads
     "--ephemeral",
@@ -224,6 +229,15 @@ def _kind(item: dict) -> str:
     """A Codex item's type. One that is no text counts as a kind of its own, which no message or note has."""
     kind = item.get("type")
     return kind if isinstance(kind, str) else ""
+
+
+def _allowed(item: dict) -> bool:
+    """Whether a Codex item may stand in a clean stream: a message, reasoning or a to-do note, or the one
+    transport notice (`CODEX_NOTICE`)."""
+    if _kind(item) in CODEX_ITEMS:
+        return True
+    message = item.get("message")
+    return _kind(item) == "error" and isinstance(message, str) and CODEX_NOTICE.fullmatch(message) is not None
 
 
 def _same_folder(a, b) -> bool:
@@ -423,13 +437,13 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     calls = [
         _kind(e["item"])
         for e in evs
-        if e.get("type") == "item.completed" and isinstance(e.get("item"), dict) and _kind(e["item"]) not in CODEX_ITEMS
+        if e.get("type") == "item.completed" and isinstance(e.get("item"), dict) and not _allowed(e["item"])
     ]
     seen = {
         _kind(e["item"])
         for e in evs
-        if e.get("type") in ("item.started", "item.updated") and isinstance(e.get("item"), dict)
-    } - CODEX_ITEMS
+        if e.get("type") in ("item.started", "item.updated") and isinstance(e.get("item"), dict) and not _allowed(e["item"])
+    }
     other = set(calls) | seen
     if other:
         problems.append(f"the context called tools or raised errors: {len(other)} kind(s) of item beyond messages, reasoning and to-do notes")

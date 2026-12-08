@@ -252,24 +252,28 @@ def test_a_kept_launch_record_that_does_not_read_as_a_launch_has_no_shape(monkey
 SENTINEL = "ACCT-4532-0151-1283-0366 /Users/MOCK-private/evidence/MOCKfile.md"
 
 
-def test_nothing_subfleet_supplies_reaches_the_public_dry_run_record_unchecked(monkeypatch):
+@pytest.mark.parametrize("job, state", [("MOCK-1", "passed"), (f"20261207-120000-tcf {SENTINEL}", "failed")])
+def test_nothing_subfleet_supplies_reaches_the_public_dry_run_record_unchecked(monkeypatch, job, state):
     """verify-publictext, end to end: Subfleet names the job, its state, its finish time and its lane; the public
-    record shows a job state Subfleet ends a job in, a finish time that reads as one, and no id at all."""
+    record shows a job state Subfleet ends a job in, a finish time that reads as one, and no id at all. A job
+    id that is no plain folder name names no lane folder, so that dry run fails and nothing is read for it."""
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
-    job = f"20261207-120000-tcf {SENTINEL}"
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(
         returncode=0, stdout=json.dumps({"job_id": job}) + "\n", stderr=""))  # fmt: skip
     assert dryrun.main(family="opus", show=lambda job_id: None) == 0
-    write_attempt(paths.JOBS / "MOCK-job" / "a1", "opus", GOOD)
+    write_attempt(paths.JOBS / "MOCK-1" / "a1", "opus", GOOD)
     shown = {"job": {"state": "succeeded", "finished_at": f"2026-11-20T10:00:00Z {SENTINEL}", "job_id": job, "note": SENTINEL},
-             "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/a1", "lane_id": SENTINEL, "error": SENTINEL}]}  # fmt: skip
+             "attempts": [{"state": "succeeded", "attempt_id": f"{job}/a1", "lane_id": SENTINEL, "error": SENTINEL}]}  # fmt: skip
     assert dryrun.main(family="opus", show=lambda job_id: shown) == 0
     att = dryrun.read_meta("opus")["attempts"][0]
-    assert (att["state"], att["job_state"], att["finished_at"]) == ("passed", "succeeded", None)
+    passed = state == "passed"
+    assert (att["state"], att.get("job_state"), att.get("finished_at")) == (state, "succeeded" if passed else None, None)
+    assert passed or att["problems"] == [dryrun.JOB_RECORD]
     public = (paths.OUTPUTS / "dryrun.json").read_text()
     assert "ACCT" not in public and "MOCK" not in public and "20261207" not in public
     shown_att = json.loads(public)["opus"]["attempts"][0]
-    assert (shown_att["job_state"], shown_att["finished_at"], shown_att["model_served"]) == ("succeeded", None, audit.CLAUDE_MODEL)
+    assert (shown_att["job_state"], shown_att["finished_at"]) == ("succeeded" if passed else None, None)
+    assert shown_att["model_served"] == (audit.CLAUDE_MODEL if passed else None)
 
 
 @pytest.mark.parametrize(
