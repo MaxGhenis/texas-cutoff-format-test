@@ -9,13 +9,15 @@ prompt as sent) and checks, by family:
   `CLAUDE_BARE` and `CLAUDE_VALUED` name, each valued flag once, so nothing adds to the system prompt;
   its inline setting holds environment variables and nothing else, and the only one it may set is
   Subfleet's watchdog (`CLAUDE_ENV`), to any text. The stream's one init event agrees, and no assistant,
-  user or result event comes before it (other system events may); every assistant message names that
-  model; the stream's one result is its last event, its usage lists that model only, and when it counts
-  turns (`num_turns`) it counts one; Subfleet attests it. The audit lists no event types for Claude Code,
-  whose types change from version to version. It reads tool use from each envelope Claude Code writes it
-  in (`_tool_uses`): a `tool_use` or `server_tool_use` block in an assistant message, a `tool_result`
-  block in a user message, a `tool_progress` event, and a partial `stream_event` that starts such a block
-  or whose delta is one, and it counts each tool-use id once. Events of any other type show no tool.
+  user, result or partial (`stream_event`) event comes before it (other system and bookkeeping events may);
+  every assistant message names that model, and every assistant event carries one message id, as text; the
+  stream holds no user event; the stream's one result is its last event, its usage lists that model only,
+  and it gives the integer 1 as its number of turns (`num_turns`); Subfleet attests it. The audit lists no
+  event types for Claude Code, whose types change from version to version. It reads tool use from each
+  envelope Claude Code writes it in (`_tool_uses`): a block whose type names a tool use or a tool result,
+  in an assistant or user message or a partial event; a partial delta of a tool's input; a `tool_progress`
+  event; a `control_request`; a permission denial on the result; and an event a tool spawned (one whose
+  `parent_tool_use_id` is not null). It counts each tool-use id once. Events of any other type show no tool.
 - **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session that
   writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
   search and multi-agent mode off. It holds no argument beyond the ones `CODEX_BARE` and `CODEX_VALUED`
@@ -24,9 +26,10 @@ prompt as sent) and checks, by family:
   another's path (`features.memories.x` under `features.memories`), whatever space or quotes stand
   around a name. Codex's answer file (`--output-last-message`), when the launch names one, is an
   absolute path outside the sandbox: no folder on its path is the sandbox, compared by the folder's
-  identity, so a case alias, a Unicode-normalization alias or a symlink does not hide the sandbox. Every
+  identity, so a case alias, a Unicode-normalization alias or a symlink does not hide the sandbox; when the
+  sandbox is not on disk, the path's text, with case and normalization folded, must not lie under it. Every
   event in the stream has a type Codex documents (`CODEX_EVENTS`), and every item event holds an item
-  that is a JSON object. The stream holds one thread, started before its one turn, and the turn started
+  that is a JSON object. The stream opens with its one thread, started before its one turn, and the turn started
   and completed, none failed, and its completion is the stream's last event; the answer is the last agent
   message completed between the turn's start and its completion, and that message must hold text. Of the
   errors Codex writes on the way, two notices of a dropped connection fail nothing: that it is
@@ -59,9 +62,11 @@ Separately, `prior_flag` marks an answer whose `forecaster.prior_context` says m
 for the blinded reading the README describes, `prior_key` files its text under its rubric (a study
 context's or a dry run's), and `has_canary` reports whether a text carries the
 sandbox's code word. `collect` and `dryrun` give it the whole stream Subfleet keeps, so the word fails
-a context wherever that stream carries it: its answer or an earlier message. It finds the word only as
-the text it is given spells it: in a raw stream, a JSON escape such as `\\u0071` for `q` hides a letter,
-so a caller must scan the decoded strings too. Neither provider's stream keeps the model's reasoning text
+a context wherever that stream carries it: its answer or an earlier message. It reads the text with
+compatibility forms decomposed, format characters and combining marks dropped and case folded (`_plain`),
+so a soft hyphen, a zero-width space, a fullwidth letter or an accent does not hide the word. In a raw
+stream, a JSON escape such as `\\u0071` for `q` still hides a letter, so a caller must scan the decoded
+strings too. Neither provider's stream keeps the model's reasoning text
 as launched, so the check cannot see a word named only there. Every other check in the audit reads
 decoded JSON, so an escape changes nothing it compares.
 """
@@ -73,6 +78,7 @@ import json
 import math
 import os
 import re
+import unicodedata
 
 CLAUDE_MODEL = "claude-opus-5-5"
 CODEX_MODEL = "gpt-6.1-sol"
@@ -330,12 +336,18 @@ def _documented(event: dict) -> bool:
     return kind not in CODEX_ITEM_EVENTS or isinstance(event.get("item"), dict)
 
 
+def _folded(path: str) -> str:
+    """A path's text with Unicode normalization (NFC) and case folded, as a file system that aliases them reads it."""
+    return unicodedata.normalize("NFC", path).casefold()
+
+
 def _outside(path, folder) -> bool:
     """Whether `path` is absolute and lies outside `folder` (the folder itself counts as inside). Once both
     resolve, the path lies inside when its text lies under the folder's, or when the path or any folder above
     it that exists is the folder by identity (device and inode), so a case alias, a Unicode-normalization
-    alias or a symlinked folder above the folder counts as the folder. The path need not exist. A path no
-    file system can hold, such as one with a null character, does not lie outside."""
+    alias or a symlinked folder above the folder counts as the folder. The path need not exist. When the folder
+    is not on disk, the path lies inside when its text lies under the folder's once both are folded (`_folded`).
+    A path no file system can hold, such as one with a null character, does not lie outside."""
     if not (isinstance(path, str) and os.path.isabs(path)):
         return False
     try:
@@ -345,7 +357,10 @@ def _outside(path, folder) -> bool:
         try:
             target = os.stat(outer)
         except OSError:
-            return True  # no folder on disk to compare: the text decides, as it always did
+            # No folder on disk to compare by identity: the text decides, with case and Unicode normalization
+            # folded, so a spelling that a file system could alias to the folder counts as inside.
+            inner, outer = _folded(inner), _folded(outer)
+            return os.path.commonpath([inner, outer]) != outer
         while True:
             try:
                 if os.path.samestat(os.stat(inner), target):
@@ -371,8 +386,16 @@ def _same_folder(a, b) -> bool:
         return False
 
 
-# The content blocks in which Claude Code records a call to a tool, its own or a server's.
-TOOL_BLOCKS = ("tool_use", "server_tool_use")
+def _tool_block(block) -> bool:
+    """Whether a content block records a tool: its type names a tool use or a tool result, whoever ran the tool
+    (`tool_use`, `server_tool_use`, `mcp_tool_use`, `tool_result`, `web_search_tool_result`, `advisor_tool_result`)."""
+    kind = block.get("type") if isinstance(block, dict) else None
+    return isinstance(kind, str) and ("tool_use" in kind or "tool_result" in kind)
+
+
+def _block_id(block: dict):
+    """The tool-use id a tool block names: a result's `tool_use_id`, a use's own `id`."""
+    return block.get("tool_use_id") if "tool_result" in block["type"] else block.get("id")
 
 
 def _content(event: dict) -> list:
@@ -383,13 +406,15 @@ def _content(event: dict) -> list:
 
 
 def _tool_uses(evs: list[dict]) -> int:
-    """How many tools a Claude Code stream shows at work, each tool-use id once. Affirmative evidence of a
-    tool, in each envelope Claude Code writes it in: a `tool_use` or `server_tool_use` block in an assistant
-    message, a `tool_result` block in a user message, a `tool_progress` event, and a partial `stream_event`
-    whose event starts such a block or whose delta is one. Evidence that names no tool-use id as text counts
-    on its own. Other events, of any type, show no tool."""
+    """How many tools a Claude Code stream shows at work, each tool-use id once. Affirmative evidence of a tool, in
+    each envelope Claude Code writes it in: a tool block (`_tool_block`) in an assistant or user message, or in a
+    partial `stream_event` that opens a message or a block; a partial delta of a tool's input (`input_json_delta`),
+    which counts with the tool block opened at its index; a `tool_progress` event; a `control_request` of any
+    subtype; each permission denial the result lists; and any event a tool spawned (`parent_tool_use_id` not null).
+    Evidence that names no tool-use id as text counts on its own. Other events, of any type, show no tool."""
     ids: set[str] = set()
     alone = 0
+    opened: dict = {}  # each partial block's index: the id of the tool block opened there, if any
 
     def note(tool_use_id) -> None:
         nonlocal alone
@@ -398,24 +423,41 @@ def _tool_uses(evs: list[dict]) -> int:
         else:
             alone += 1
 
+    def blocks(content) -> None:
+        for block in content if isinstance(content, list) else []:
+            if _tool_block(block):
+                note(_block_id(block))
+
     for e in evs:
         kind = e.get("type")
-        if kind == "assistant":
-            for block in _content(e):
-                if isinstance(block, dict) and block.get("type") in TOOL_BLOCKS:
-                    note(block.get("id"))
-        elif kind == "user":
-            for block in _content(e):
-                if isinstance(block, dict) and block.get("type") == "tool_result":
-                    note(block.get("tool_use_id"))
+        if e.get("parent_tool_use_id") is not None:
+            note(e["parent_tool_use_id"])
+        if kind in ("assistant", "user"):
+            blocks(_content(e))
         elif kind == "tool_progress":
             note(e.get("tool_use_id"))
+        elif kind == "control_request":
+            request = e.get("request")
+            note(request.get("tool_use_id") if isinstance(request, dict) else None)
+        elif kind == "result":
+            denials = e.get("permission_denials")
+            for denial in denials if isinstance(denials, list) else [None] if denials else []:
+                note(denial.get("tool_use_id") if isinstance(denial, dict) else None)
         elif kind == "stream_event":
-            inner = e.get("event")
-            for part in ("content_block", "delta"):
-                block = inner.get(part) if isinstance(inner, dict) else None
-                if isinstance(block, dict) and block.get("type") in TOOL_BLOCKS:
-                    note(block.get("id"))
+            inner = e.get("event") if isinstance(e.get("event"), dict) else {}
+            msg = inner.get("message")
+            blocks(msg.get("content") if isinstance(msg, dict) else None)
+            index = inner.get("index") if type(inner.get("index")) in (int, str) else None
+            block = inner.get("content_block")
+            if _tool_block(block):
+                note(_block_id(block))
+            if "content_block" in inner and index is not None:
+                opened[index] = _block_id(block) if _tool_block(block) else None
+            delta = inner.get("delta")
+            if _tool_block(delta):
+                note(_block_id(delta))
+            elif isinstance(delta, dict) and delta.get("type") == "input_json_delta":
+                note(opened.get(index) if index is not None else None)
     return len(ids) + alone
 
 
@@ -492,10 +534,10 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         problems.append(f"stream: {len(inits)} init events")
     else:
         init = evs[inits[0]]
-        # Other system events may come first (Claude Code writes `ui_invalidate` there); the session's own
-        # events may not.
-        if any(k in ("assistant", "user", "result") for k in kinds[: inits[0]]):
-            problems.append("stream: an assistant, user or result event before init")
+        # Other system and bookkeeping events may come first (Claude Code writes `ui_invalidate` there); the
+        # session's own events and its partial events may not.
+        if any(k in ("assistant", "user", "result", "stream_event") for k in kinds[: inits[0]]):
+            problems.append("stream: an assistant, user, result or stream event before init")
         if init.get("model") != CLAUDE_MODEL:
             problems.append(f"stream: init does not name {CLAUDE_MODEL}")
         extra = _beyond(init.get("tools"), CLAUDE_TOOLS)
@@ -514,6 +556,15 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             pinned_messages.add(isinstance(msg, dict) and msg.get("model") == CLAUDE_MODEL)
     if pinned_messages != {True}:
         problems.append("stream: assistant messages have another model or no model named")
+    # Claude Code writes each block of one message as an assistant event under that message's id: a second id is a
+    # second message, which no measured clean stream holds. An id that is missing, empty or no text counts as another.
+    messages = [e.get("message") for e in evs if e.get("type") == "assistant"]
+    ids = [m.get("id") if isinstance(m, dict) else None for m in messages]
+    if not all(isinstance(i, str) and i for i in ids) or len(set(ids)) > 1:
+        problems.append("stream: assistant messages carry more than one message id")
+    users = kinds.count("user")  # the pinned launch replays no prompt, and a tool's result comes back as one
+    if users:
+        problems.append(f"stream: {users} user event(s)")
     calls = _tool_uses(evs)
     if calls:
         problems.append(f"the context called {calls} tool(s)")
@@ -527,9 +578,9 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         usage = result.get("modelUsage")
         if not isinstance(usage, dict) or set(usage) != {CLAUDE_MODEL}:
             problems.append(f"stream: usage does not list only {CLAUDE_MODEL}")
-    turns = result.get("num_turns", 1)
-    if not (isinstance(turns, int) and not isinstance(turns, bool) and turns == 1):
-        problems.append("stream: the result counts a number of turns other than 1")
+    turns = result.get("num_turns")  # absent, it gives no number, so not 1
+    if len(found) == 1 and not (isinstance(turns, int) and not isinstance(turns, bool) and turns == 1):
+        problems.append("stream: the result does not give 1 as its number of turns")
     if len(found) == 1 and found[0] != len(evs) - 1:
         problems.append("stream: the result is not the last event")
     att = _object(fin.get("attestation"), "finalization: the attestation is not a JSON object", problems)
@@ -621,8 +672,11 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     threads = [i for i, k in enumerate(kinds) if k == "thread.started"]
     if len(threads) != 1:
         problems.append("stream: not exactly one thread")
-    elif "turn.started" in kinds[: threads[0]]:
-        problems.append("stream: a turn starts before the thread")
+    else:
+        if threads[0] != 0:  # Codex opens every stream with its thread; no measured stream holds an event before it
+            problems.append("stream: an event comes before the thread starts")
+        if "turn.started" in kinds[: threads[0]]:
+            problems.append("stream: a turn starts before the thread")
     calls = [
         _kind(e["item"])
         for e in evs
@@ -691,8 +745,18 @@ def readable(text: str) -> bool:
     return True
 
 
+def _plain(text: str) -> str:
+    """`text` as the code-word check reads it: each compatibility form decomposed (NFKD), so a fullwidth or
+    mathematical letter reads as its plain letter and an accented one as the letter and its accent; then every
+    format character (Cf: a soft hyphen, a zero-width space or joiner, a byte-order mark) and combining mark (Mn:
+    an accent, the dot of a dotted capital I) dropped; then the case folded."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if unicodedata.category(c) not in ("Cf", "Mn")).casefold()
+
+
 def has_canary(text: str, word: str) -> bool:
     """Whether `text` carries the sandbox's code word. The word's stem counts (`quillwort` of
-    `quillwort-1110`), so a respelled number or hyphen still shows."""
+    `quillwort-1110`), so a respelled number or hyphen still shows, and the text counts as `_plain` reads it,
+    so no invisible character, accent, fullwidth letter or case hides the word."""
     stem = re.split(r"[^a-z]", word.lower())[0]
-    return bool(stem) and stem in (text or "").lower()
+    return bool(stem) and stem in _plain(text or "")

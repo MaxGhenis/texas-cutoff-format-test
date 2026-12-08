@@ -14,12 +14,14 @@ import unicodedata
 import pytest
 
 from cutoff import audit
-from test_audit import FINAL, SANDBOX, claude_record, codex_record, run, set_after, stream
+from test_audit import FINAL, MESSAGE_ID, SANDBOX, claude_record, codex_record, run, set_after, stream
 
 TOOLS = "the context called {n} tool(s)"
-BEFORE_INIT = "stream: an assistant, user or result event before init"
+USERS = "stream: {n} user event(s)"  # wave 2: any user event fails (tests/test_r8b_auditb.py)
+BEFORE_INIT = "stream: an assistant, user, result or stream event before init"  # wave 2's wording
 RESULT_LAST = "stream: the result is not the last event"
-TURNS = "stream: the result counts a number of turns other than 1"
+TURNS = "stream: the result does not give 1 as its number of turns"  # wave 2's wording
+BEFORE_THREAD = "stream: an event comes before the thread starts"  # wave 2: the thread's start comes first
 THREAD_FIRST = "stream: a turn starts before the thread"
 COMPLETED_LAST = "stream: an event follows the turn's completion"
 NOT_ONE = "stream: {n} line(s) that do not read as one JSON object"
@@ -47,7 +49,7 @@ START = {"type": "stream_event", "event": {"type": "content_block_start", "index
                                            "content_block": {"type": "tool_use", "id": "MOCK-toolu-1", "name": "Read", "input": {}}}}  # fmt: skip
 DELTA = {"type": "stream_event", "event": {"type": "content_block_delta", "index": 1,
                                            "delta": {"type": "tool_use", "id": "MOCK-toolu-1", "name": "Read"}}}  # fmt: skip
-SERVER = {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": [
+SERVER = {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": [
     {"type": "server_tool_use", "id": "MOCK-srvtoolu-1", "name": "web_search", "input": {"query": "MOCK"}}]}}  # fmt: skip
 EVIDENCE = {"a tool_result in a user message": USER_RESULT, "a tool_progress event": PROGRESS,
             "a partial stream_event that starts a tool_use block": START, "a partial stream_event whose delta is a tool_use block": DELTA,
@@ -60,16 +62,17 @@ def test_tool_evidence_in_each_envelope_fails_an_opus_context(name):
     rec = claude_record()
     rec["events"].insert(2, json.loads(json.dumps(EVIDENCE[name])))
     out = run("claude", rec)
-    assert out["problems"] == [TOOLS.format(n=1)] and out["tool_calls"] == 1 and out["final"] == FINAL
+    users = [USERS.format(n=1)] if EVIDENCE[name]["type"] == "user" else []  # wave 2: a user event fails on its own too
+    assert out["problems"] == [*users, TOOLS.format(n=1)] and out["tool_calls"] == 1 and out["final"] == FINAL
 
 
 def test_one_tool_use_counts_once_in_every_envelope():
     rec = claude_record()
-    call = {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": [
+    call = {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": [
         {"type": "tool_use", "id": "MOCK-toolu-1", "name": "Read", "input": {}}]}}  # fmt: skip
     rec["events"][1:1] = [START, call, PROGRESS, USER_RESULT, call]
     out = run("claude", rec)
-    assert out["problems"] == [TOOLS.format(n=1)] and out["tool_calls"] == 1
+    assert out["problems"] == [USERS.format(n=1), TOOLS.format(n=1)] and out["tool_calls"] == 1
 
 
 def test_each_tool_use_id_counts_and_evidence_with_no_id_counts_on_its_own():
@@ -78,17 +81,16 @@ def test_each_tool_use_id_counts_and_evidence_with_no_id_counts_on_its_own():
     other["message"]["content"][0]["tool_use_id"] = "MOCK-toolu-2"
     rec["events"][1:1] = [USER_RESULT, other, {"type": "tool_progress"}, {"type": "tool_progress", "tool_use_id": 5}]
     out = run("claude", rec)
-    assert out["problems"] == [TOOLS.format(n=4)] and out["tool_calls"] == 4
+    assert out["problems"] == [USERS.format(n=2), TOOLS.format(n=4)] and out["tool_calls"] == 4
 
 
+# Wave 2: a user event fails and a control_request of any subtype is tool evidence (tests/test_r8b_auditb.py), so the
+# two user events and the control_request left this list.
 @pytest.mark.parametrize("event", [
-    {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "MOCK"}]}},
-    {"type": "user", "message": {"role": "user", "content": "MOCK"}},
     {"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}},
     {"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "MOCK"}}},
     {"type": "stream_event", "event": "MOCK"},
     {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed"}},
-    {"type": "control_request", "request": {"subtype": "MOCK"}},
     {"type": "command_lifecycle"},
     {"type": "system", "subtype": "thinking_tokens"},
     {"type": "MOCK"},
@@ -106,12 +108,13 @@ def test_a_result_that_counts_other_than_one_turn_fails(value):
     assert problems("claude", rec) == [TURNS]
 
 
-def test_a_result_of_one_turn_or_with_no_count_passes():
+def test_a_result_of_one_turn_passes_and_one_with_no_count_fails():
+    """Wave 2: the result must give the integer 1; one that gives no count fails."""
     rec = claude_record()
     result_of(rec)["num_turns"] = 1
     assert problems("claude", rec) == []
     del result_of(rec)["num_turns"]
-    assert problems("claude", rec) == []
+    assert problems("claude", rec) == [TURNS]
 
 
 def test_the_result_before_init_or_before_the_answer_fails():
@@ -124,18 +127,18 @@ def test_the_result_before_init_or_before_the_answer_fails():
     assert problems("claude", rec) == [RESULT_LAST]
 
 
-@pytest.mark.parametrize("event", [
-    {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": []}},
-    {"type": "user", "message": {"role": "user", "content": "MOCK"}},
+@pytest.mark.parametrize("event, extra", [
+    ({"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": []}}, []),
+    ({"type": "user", "message": {"role": "user", "content": "MOCK"}}, [USERS.format(n=1)]),  # wave 2: a user event fails
 ])  # fmt: skip
-def test_an_assistant_or_user_event_before_init_fails(event):
+def test_an_assistant_or_user_event_before_init_fails(event, extra):
     rec = claude_record()
     rec["events"].insert(0, event)
-    assert problems("claude", rec) == [BEFORE_INIT]
+    assert problems("claude", rec) == [BEFORE_INIT, *extra]
 
 
 @pytest.mark.parametrize("event", [{"type": "rate_limit_event"}, {"type": "system", "subtype": "MOCK"}, {"type": "MOCK"},
-                                   {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": []}}])  # fmt: skip
+                                   {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": []}}])  # fmt: skip
 def test_any_event_after_the_result_fails(event):
     rec = claude_record()
     rec["events"].append(event)
@@ -147,7 +150,7 @@ def test_the_measured_opus_dry_run_order_passes():
     events, two assistant messages (a thinking block, then the text), a rate-limit event, then the result of one turn."""
     rec = claude_record()
     init, answer, result = rec["events"]
-    thinking = {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": [{"type": "thinking", "thinking": ""}]}}
+    thinking = {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": [{"type": "thinking", "thinking": ""}]}}
     result["num_turns"] = 1
     rec["events"] = [{"type": "system", "subtype": "ui_invalidate"}, init, *[{"type": "system", "subtype": "thinking_tokens"}] * 3,
                      thinking, answer, {"type": "rate_limit_event"}, result]  # fmt: skip
@@ -168,10 +171,10 @@ def test_a_thread_started_after_the_turn_fails():
     """Sol's replay: moving the sole thread.started after turn.completed passed."""
     rec = codex_record()
     rec["events"].append(rec["events"].pop(0))
-    assert problems("codex", rec) == [THREAD_FIRST, COMPLETED_LAST]
+    assert problems("codex", rec) == [BEFORE_THREAD, THREAD_FIRST, COMPLETED_LAST]
     rec = codex_record()
     rec["events"].insert(2, rec["events"].pop(0))
-    assert problems("codex", rec) == [THREAD_FIRST]
+    assert problems("codex", rec) == [BEFORE_THREAD, THREAD_FIRST]
 
 
 @pytest.mark.parametrize("event", [
@@ -186,10 +189,11 @@ def test_any_event_after_the_turn_completes_fails(event):
     assert out["problems"] == [COMPLETED_LAST] and out["final"] == FINAL
 
 
-def test_a_notice_before_the_thread_still_passes():
+def test_a_notice_before_the_thread_fails():
+    """Wave 2: the thread's start must be the stream's first event (no measured stream holds one before it)."""
     rec = codex_record()
     rec["events"].insert(0, {"type": "error", "message": "Reconnecting... 1/5"})
-    assert problems("codex", rec) == []
+    assert problems("codex", rec) == [BEFORE_THREAD]
 
 
 def test_the_measured_sol_dry_run_order_passes():
@@ -347,7 +351,7 @@ def test_an_escaped_type_or_model_reads_as_its_decoded_text():
     assert '"tool\\u005fprogress"' in line
     assert problems("claude", rec, stream(rec["events"][:2]) + line + "\n" + stream(rec["events"][2:])) == [TOOLS.format(n=1)]
     line = escaped(json.dumps(USER_RESULT), "t")
-    assert problems("claude", rec, stream(rec["events"][:2]) + line + "\n" + stream(rec["events"][2:])) == [TOOLS.format(n=1)]
+    assert problems("claude", rec, stream(rec["events"][:2]) + line + "\n" + stream(rec["events"][2:])) == [USERS.format(n=1), TOOLS.format(n=1)]
     text = escaped(stream(rec["events"]), "c")  # the first "c" is in "claude-opus-5-5"'s init
     assert "\\u0063" in text and problems("claude", rec, text) == []
     rec = codex_record()

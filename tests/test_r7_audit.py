@@ -237,10 +237,10 @@ def test_the_event_problem_names_no_type():
 
 def test_a_claude_event_of_any_type_raises_no_event_problem():
     """Claude Code's event types change from version to version, so the audit lists none for it. Round 8: a
-    `tool_progress` event is tool evidence (tests/test_r8_audit.py), so it left this list."""
+    `tool_progress` event is tool evidence (tests/test_r8_audit.py), so it left this list; and (wave 2) a
+    `control_request` is tool evidence and a `user` event fails (tests/test_r8b_auditb.py), so they left it too."""
     rec = claude_record()
-    rec["events"][1:1] = [{"type": t} for t in ("stream_event", "control_request", "user", "command_lifecycle",
-                                                "rate_limit_event", "MOCK")]  # fmt: skip
+    rec["events"][1:1] = [{"type": t} for t in ("stream_event", "command_lifecycle", "rate_limit_event", "MOCK")]
     assert problems("claude", rec) == []
 
 
@@ -306,11 +306,13 @@ def test_a_blank_message_after_the_turn_fails_it_only_for_where_it_stands():
 
 @pytest.mark.parametrize("at", [0, 1])
 def test_a_message_before_the_turn_is_not_the_answer(at):
+    """Wave 2: a message before the thread (at 0) also fails because it comes before the thread starts."""
     rec = codex_record()
     rec["events"].pop(3)
     rec["events"].insert(at, message("MOCK before"))
     assert audit.codex_final(rec["events"]) == ("", "no completed agent message with text")
-    assert problems("codex", rec) == ["stream: no completed agent message with text"]
+    before = ["stream: an event comes before the thread starts"] if at == 0 else []
+    assert problems("codex", rec) == [*before, "stream: no completed agent message with text"]
 
 
 def test_the_last_message_in_the_turn_must_hold_text():

@@ -12,7 +12,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from cutoff import audit
-from test_audit import FINAL, SANDBOX, claude_record, codex_record, drop_config, of_type, run, set_after, stream
+from test_audit import FINAL, MESSAGE_ID, SANDBOX, claude_record, codex_record, drop_config, of_type, run, set_after, stream
 
 RECONNECT = {"type": "error", "message": "Reconnecting... 1/5"}
 
@@ -36,12 +36,13 @@ def test_a_reconnect_notice_before_a_completed_turn_passes():
 
 
 @pytest.mark.parametrize("at", range(6))
-def test_reconnect_notices_anywhere_before_the_turn_completes_pass(at):
-    """Round 8: the turn's completion must be the stream's last event, so notices after it (at 5) fail on that alone."""
+def test_reconnect_notices_anywhere_between_the_thread_and_the_completion_pass(at):
+    """Round 8: the turn's completion must be the stream's last event, so notices after it (at 5) fail on that alone;
+    and (wave 2) the thread's start must be the first, so notices before it (at 0) fail on that alone."""
     rec = codex_record()
     rec["events"][at:at] = [{"type": "error", "message": f"Reconnecting... {n}/5"} for n in (1, 2, 3)]
     out = run("codex", rec)
-    expected = [] if at < 5 else ["stream: an event follows the turn's completion"]
+    expected = {0: ["stream: an event comes before the thread starts"], 5: ["stream: an event follows the turn's completion"]}.get(at, [])
     assert out["problems"] == expected and out["final"] == FINAL and out["tool_calls"] == 0
 
 
@@ -327,7 +328,7 @@ def test_an_init_whose_tools_read_as_a_set_keeps_its_verdict(tools, beyond):
 @pytest.mark.parametrize("content", [5, True, 1.5, "MOCK", {"type": "tool_use", "name": "Read"}, None])
 def test_a_message_whose_content_is_no_list_holds_no_tool_call(content):
     rec = claude_record()
-    rec["events"].insert(1, {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": content}})
+    rec["events"].insert(1, {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": content}})
     out = run("claude", rec)
     assert out["passed"] and out["problems"] == [] and out["tool_calls"] == 0
 
@@ -413,7 +414,7 @@ def test_a_value_nested_as_deep_as_the_parser_reads_does_not_raise():
     assert out["problems"] == ["the context called tools or raised errors: 1 kind(s) of item beyond messages, "
                                "reasoning and to-do notes"] and out["tool_calls"] == 1  # fmt: skip
     rec = claude_record()
-    message = '{"type": "assistant", "message": {"model": "%s", "content": [{"type": "tool_use", "name": ' % audit.CLAUDE_MODEL
+    message = '{"type": "assistant", "message": {"id": "%s", "model": "%s", "content": [{"type": "tool_use", "name": ' % (MESSAGE_ID, audit.CLAUDE_MODEL)
     line = deepest(message, "}]}}")
     out = audit_text("claude", stream(rec["events"][:1]) + line + "\n" + stream(rec["events"][1:]), rec)
     assert out["problems"] == ["the context called 1 tool(s)"] and out["tool_calls"] == 1

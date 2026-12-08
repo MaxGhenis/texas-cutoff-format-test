@@ -565,8 +565,8 @@ def attempt_folder(final: str, row=GRID, lead: str = "", earlier: str = "") -> o
     rec["events"][0]["cwd"] = sandbox
     rec["events"][1]["message"]["content"][0]["text"] = final
     rec["events"][2]["result"] = final
-    if earlier:  # a message before the answer
-        rec["events"].insert(1, {"type": "assistant", "message": {"model": rec["events"][1]["message"]["model"],
+    if earlier:  # a message before the answer: a block of the same message, under its id
+        rec["events"].insert(1, {"type": "assistant", "message": {"id": rec["events"][1]["message"]["id"], "model": rec["events"][1]["message"]["model"],
                                                                   "content": [{"type": "text", "text": earlier}]}})  # fmt: skip
     folder = store.contexts_dir() / row["context"] / "a1"
     folder.mkdir(parents=True)
