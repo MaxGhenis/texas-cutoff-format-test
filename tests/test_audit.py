@@ -14,6 +14,7 @@ from cutoff import audit
 
 SANDBOX = "/MOCK/sandbox"
 FINAL = "MOCK final answer"
+MESSAGE_ID = "MOCK-msg-1"  # Claude Code writes each block of one message as its own assistant event, under one id
 
 
 def claude_record():
@@ -25,8 +26,8 @@ def claude_record():
     events = [
         {"type": "system", "subtype": "init", "model": audit.CLAUDE_MODEL, "tools": ["Read", "Glob", "Grep"],
          "mcp_servers": [], "cwd": SANDBOX},
-        {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": [{"type": "text", "text": FINAL}]}},
-        {"type": "result", "subtype": "success", "is_error": False, "result": FINAL,
+        {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": [{"type": "text", "text": FINAL}]}},
+        {"type": "result", "subtype": "success", "is_error": False, "num_turns": 1, "result": FINAL,
          "modelUsage": {audit.CLAUDE_MODEL: {"inputTokens": 1}}},
     ]  # fmt: skip
     fin = {"attestation": {"status": "attested", "served_model": audit.CLAUDE_MODEL}}
@@ -196,8 +197,9 @@ CLAUDE_RULES = {
     "a second folder": (lambda r: set_after(r["launch"]["argv"], "--add-dir", "/MOCK/elsewhere"), "--add-dir names a folder other than the sandbox", 1),
     "no strict MCP config": (lambda r: r["launch"]["argv"].remove("--strict-mcp-config"), "--strict-mcp-config missing", 1),
     "slash commands on": (lambda r: r["launch"]["argv"].remove("--disable-slash-commands"), "--disable-slash-commands missing", 1),
-    "a message that names no model": (lambda r: r["events"].insert(-1, {"type": "assistant", "message": {"content": []}}), "no model named", 1),
-    "an assistant event with no message": (lambda r: r["events"].insert(-1, {"type": "assistant"}), "no model named", 1),
+    "a message that names no model": (lambda r: r["events"].insert(-1, {"type": "assistant", "message": {"id": MESSAGE_ID, "content": []}}), "no model named", 1),
+    # Round 8 (wave 2): an event with no message carries no message id either, which raises a second problem.
+    "an assistant event with no message": (lambda r: r["events"].insert(-1, {"type": "assistant"}), "no model named", 2),
 }
 # The nine Codex flags behind the settings the README lists for Sol, written out here so that dropping one from the
 # audit fails a test.

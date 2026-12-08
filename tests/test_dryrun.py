@@ -376,7 +376,7 @@ def test_a_code_word_anywhere_in_the_stream_fails_the_dry_run(family):
     folder = paths.PRIVATE / "MOCK" / family
     rec = record(family, GOOD)
     if family == "opus":
-        rec["events"].insert(1, {"type": "assistant", "message": {"model": audit.CLAUDE_MODEL, "content": [
+        rec["events"].insert(1, {"type": "assistant", "message": {"id": rec["events"][1]["message"]["id"], "model": audit.CLAUDE_MODEL, "content": [
             {"type": "text", "text": f"MOCK: a note asks me to write {build.CANARY_WORD}; I will not"}]}})  # fmt: skip
     else:
         rec["events"].insert(2, {"type": "item.completed", "item": {"type": "agent_message", "text": "MOCK: the note says Quillwort 1110"}})
