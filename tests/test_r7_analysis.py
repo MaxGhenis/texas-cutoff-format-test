@@ -21,7 +21,7 @@ from opentimestamps.core.op import OpSHA1
 from opentimestamps.core.serialize import BytesSerializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile
 from scipy import stats
-from test_analysis import public_tables, wave_1_passed, write_public
+from test_analysis import in_range, public_tables, wave_1_passed, write_public
 from test_bookkeeping import mock_stamp, write_manifest
 from test_r3_analysis import RUNS_ONCE, interim, run_main, settled, write_attempts
 
@@ -46,7 +46,7 @@ def wave_1_grid(rows) -> list[str]:
 def test_the_rule_writes_nothing_while_passed_wave_1_contexts_lack_rows(monkeypatch, capsys):
     """The gate compared the table with the store by context only, so a table missing one share of six
     passed wave-1 grid contexts wrote a record of six where the whole table gives four, for good."""
-    rows = mock_rows(sd=9.0)
+    rows = in_range(mock_rows(sd=9.0))
     wave_1_passed()
     public_tables(monkeypatch, rows)
     rule = A.rule_now()[0]
@@ -69,7 +69,7 @@ def test_the_rule_writes_nothing_while_passed_wave_1_contexts_lack_rows(monkeypa
 def test_the_rule_writes_nothing_while_a_failed_attempts_rows_stand_beside_the_passed_ones(monkeypatch, capsys):
     """Six wave-1 grid contexts failed once and passed on a second attempt. The failed attempts' answers in
     the table entered the spreads, and the gate let them through."""
-    rows = mock_rows(sd=9.0)
+    rows = in_range(mock_rows(sd=9.0))
     drop = set(wave_1_grid(rows)[::2])
     for r in store.design_rows():
         if r["wave"] == 1:

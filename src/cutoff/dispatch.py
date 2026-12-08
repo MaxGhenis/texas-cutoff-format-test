@@ -27,9 +27,11 @@ It also waits while its first answer awaits the blinded reading.
 
 Waves: wave 1 (the first batch) goes first. A family's wave 2 starts when its wave 1 has finished.
 Wave 3 (replicates 4 to 6) starts only after `design/replicates.json` exists, and only up to the
-number of replicates it records. A record that does not read, or whose `replicates` is not an integer
-from 3 to 6, lets no wave-3 context go: dispatch prints one fixed line and never raises
-(`replicates_allowed`).
+number of replicates it records. Dispatch reads the record with the analysis's own decoder
+(`analysis.load_record`), so the two never differ on whether it reads. A record that does not read lets
+no wave-3 context go, and nor does one that reads while wave 1's rows fail the rule's own checks
+(`analysis.wave_1_gate`) or the rule on them gives another number: dispatch prints one fixed line for
+each and never raises (`replicates_allowed`).
 """
 
 from __future__ import annotations
@@ -50,6 +52,9 @@ PILOT_LOST = 3
 NO_ANSWER = "its run timed out, would not start, or wrote output that is not UTF-8"
 OTHER_ID = "Subfleet's job id does not read as the one it gives a job run under the name sent (collect.JOB_ID)"
 WAVE_3_HELD = "holding wave 3: design/replicates.json does not record a number of contexts a share from 3 to 6"
+WAVE_3_UNCHECKED = ("holding wave 3: wave 1's rows in outputs/ do not pass the replicate rule's checks, so "
+                    "design/replicates.json cannot be checked against the rule")  # fmt: skip
+WAVE_3_DISAGREES = "holding wave 3: design/replicates.json disagrees with the replicate rule on wave 1's answers"
 
 
 def pilot(rows: list[dict], metas: dict, fam: str) -> tuple[int, str | None, bool]:
@@ -101,20 +106,31 @@ def command(row: dict, attempt: int) -> list[str]:
 
 def replicates_allowed() -> int:
     """How many contexts a share dispatch may send: the number `design/replicates.json` records, or
-    `design.R_BASE` while there is no record. A record that does not read, or whose `replicates` is not an
-    integer from `design.R_BASE` to `design.R_MAX`, lets no wave-3 context go: dispatch prints one fixed line
-    (`WAVE_3_HELD`) and keeps to `design.R_BASE`. It never raises."""
-    p = paths.DESIGN / "replicates.json"
+    `design.R_BASE` while there is no record. It reads the record with the analysis's decoder
+    (`analysis.load_record`). A record that does not read lets no wave-3 context go (`WAVE_3_HELD`). Nor
+    does one that reads until it agrees with the rule recomputed on wave 1's rows, the check the analysis
+    applies: while those rows fail the rule's own checks (`analysis.wave_1_gate`), or a table or store
+    record they rest on does not read, dispatch prints `WAVE_3_UNCHECKED`; while the rule on them gives
+    another number, `WAVE_3_DISAGREES`. In each case it keeps to `design.R_BASE` and never raises."""
+    from . import analysis  # here, not at the top: analysis imports collect, which imports this module
+
+    record, state, _ = analysis.load_record()  # the bytes, read once
+    if record is None:
+        if state != "missing":
+            print(WAVE_3_HELD)
+        return design.R_BASE
     try:
-        if not p.exists():
-            return design.R_BASE
-        n = json.loads(p.read_text())["replicates"]
-    except (OSError, ValueError, RecursionError, LookupError, TypeError):  # not UTF-8, not JSON, too deep, no such key
-        n = None
-    if isinstance(n, int) and not isinstance(n, bool) and design.R_BASE <= n <= design.R_MAX:
-        return n
-    print(WAVE_3_HELD)
-    return design.R_BASE
+        answers, _, problem = analysis.wave_1_gate()
+        rule = None if problem else analysis.rule_now(answers)[0]
+    except (OSError, ValueError, LookupError, TypeError, RecursionError, csv.Error):
+        problem, rule = "a table or store record does not read", None
+    if problem:
+        print(WAVE_3_UNCHECKED)
+        return design.R_BASE
+    if rule != record["replicates"]:
+        print(WAVE_3_DISAGREES)
+        return design.R_BASE
+    return record["replicates"]
 
 
 def submit(cmd: list[str]) -> tuple[subprocess.CompletedProcess | None, object]:

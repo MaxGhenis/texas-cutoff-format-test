@@ -288,6 +288,12 @@ def test_load_keeps_the_registered_replicates_and_strict_drops_repaired_and_read
     assert len(A.load(path, strict=True)) == len(rows) - 2
 
 
+def in_range(rows: list[dict]) -> list[dict]:
+    """MOCK `rows` with each value clipped into its question's registered range, as every collected answer's
+    is: a wide MOCK spread draws values no answer can hold, which keep a run interim on their own."""
+    return [{**r, "value": min(A.RANGE[r["question"]][1], max(A.RANGE[r["question"]][0], r["value"]))} for r in rows]
+
+
 def public_tables(monkeypatch, rows, states=None):
     """MOCK public tables in a temporary design/ and outputs/: the answers, the real contexts table, a
     MOCK reference, and one attempt row per context of `rows` (state `passed`, or `states[context]`)."""
@@ -367,7 +373,7 @@ def test_a_finished_run_whose_record_disagrees_with_the_rule_reads_interim(monke
     answers give four or more. `main` itself, not a hand-built result, must call the run interim."""
     import json
 
-    public_tables(monkeypatch, mock_rows(sd=10.0), {})
+    public_tables(monkeypatch, in_range(mock_rows(sd=10.0)), {})
     rule = A.rule_now()[0]
     assert rule >= 4
     (paths.OUTPUTS / "replicates.json").write_text(json.dumps({"replicates": 3, "decided_at": "MOCK-time"}))

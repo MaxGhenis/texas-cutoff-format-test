@@ -34,21 +34,28 @@ in review (`design_counts`, from the public tables), each table's header is its 
 (`collect.ANSWER_COLUMNS`, `collect.ATTEMPT_COLUMNS`) and every row holds exactly those columns
 (`read_table`), the answers table holds exactly the answers of the attempts the attempts table marks
 passed (`table_agreement`), every answer row carries its context's columns of `design/contexts.csv`
-(`rows_off_design`), and the replicate rule's record exists, still agrees with the rule on wave 1's
-answers (`replicate_record`) and gives the number of contexts a share the analysis counts. A
-`design/replicates.json` that does not read as JSON, or holds no whole number "replicates" from 3 to 6,
-counts as a missing record (`read_record`). `main` reads each file once (`read_tables`), takes every
+(`rows_off_design`) and a finite value in its question's registered range (`in_range`; a row that does
+not counts for nothing), no context holds more than one passed attempt (`passed_twice`), and the
+replicate rule's record exists, still agrees with the rule on wave 1's answers (`replicate_record`) and
+gives the number of contexts a share the analysis counts. A `design/replicates.json` that is not UTF-8
+with no byte-order mark, does not read as JSON with no NaN or infinity at any depth, or holds no integer
+"replicates" from 3 to 6, or a folder in its place, counts as a missing record (`read_record`,
+`load_record`, which dispatch uses too). `main` reads each file once (`read_tables`), takes every
 number from that reading, and hands the registration check the SHA-256 of the bytes it read, so the
 report on the registration describes the same bytes. It labels any other run INTERIM and names each
 condition that failed, so a skipped rule, an edited record, a table cut inside a row, a table under
 another header or tables from two collections cannot yield a registered result. A run that raises
 first replaces `outputs/results.md` and `outputs/results.json` with a short INTERIM note in fixed
-words, so no earlier result stands beside a run that could not read its inputs.
+words, so no earlier result stands beside a run that could not read its inputs. `results.json` never
+holds NaN or an infinity: a run that would write one raises. `design/reference.json` with NaN or an
+infinity at any depth does not read.
 
 **The rule's own gate.** `write_replicates` writes its one-time record only when wave 1's rows pass the
-checks the analysis applies: both tables carry their registered headers and whole rows, and the
-answers table holds exactly the answers of wave 1's passed attempts in the private store, each under
-its context's design columns, with no other wave-1 row.
+checks the analysis applies (`wave_1_gate`): both tables carry their registered headers and whole rows,
+and the answers table holds exactly the answers of wave 1's passed attempts in the private store, each
+under its context's design columns and with a finite value in its question's registered range, with no
+other wave-1 row and no wave-1 context passed twice. Dispatch sends wave 3 only while that gate passes and
+the rule on those rows gives the record's number (`dispatch.replicates_allowed`).
 """
 
 from __future__ import annotations
@@ -65,7 +72,7 @@ import numpy as np
 from scipy import stats
 
 from . import collect, design, paths, registration, sources, store
-from .jump import DIRECTION, KEYS, QUESTIONS, jump
+from .jump import BINARY, DIRECTION, KEYS, QUANTITY, QUESTIONS, SCALE, SENATE_BOUNDS, jump
 
 ARMS = ("grid", "alone", "told")
 CONTRASTS = (("alone", "grid"), ("told", "grid"), ("told", "alone"))
@@ -80,6 +87,44 @@ def _rows(n: int, what: str = "row") -> str:
 def _text(data: bytes) -> io.TextIOWrapper:
     """Bytes already read, as `open` gives a file's text."""
     return io.TextIOWrapper(io.BytesIO(data))
+
+
+def _no_constant(name: str):
+    raise ValueError(f"{name} is not JSON")
+
+
+def _finite(text: str) -> float:
+    x = float(text)
+    if not math.isfinite(x):
+        raise ValueError("a number too large for a float")
+    return x
+
+
+def decode_json(data: bytes | str):
+    """JSON as `json.loads` reads it, except that NaN, Infinity and -Infinity, and a number too large for a
+    float, raise ValueError wherever they stand. The analysis reads design/reference.json and the replicate
+    rule's record this way."""
+    return json.loads(data, parse_constant=_no_constant, parse_float=_finite)
+
+
+# The registered range of an answer in points: a probability from 0 to 1, times 100, or the mean of a
+# Talarico distribution, whose quantiles and tails keep within SENATE_BOUNDS. SLACK leaves room for rounding
+# in collect's arithmetic, far below the precision of any answer.
+RANGE = {**{q: (0.0, SCALE[q]) for q in BINARY}, **{q: SENATE_BOUNDS for q in QUANTITY}}
+SLACK = 1e-9
+
+
+def in_range(row: dict) -> bool:
+    """Whether an answer row's value is a finite number in its question's registered range (`RANGE`): NaN,
+    Infinity and -Infinity fail both comparisons. A row of a question outside the design has no range and
+    passes here; `table_agreement` counts it."""
+    bounds = RANGE.get(row["question"])
+    return bounds is None or bounds[0] - SLACK <= row["value"] <= bounds[1] + SLACK
+
+
+def passed_twice(attempts: dict) -> int:
+    """How many contexts of `attempts` ({context: [{attempt, state}]}) hold more than one passed attempt."""
+    return sum(sum(a["state"] == "passed" for a in atts) > 1 for atts in attempts.values())
 
 
 def read_table(data: bytes, columns) -> tuple[list[dict], int, bool]:
@@ -400,51 +445,68 @@ def replicates_due() -> bool:
     return not any(store.summary(m)["status"] in ("due", "live", "review") for m in metas)
 
 
-def write_replicates() -> int:
-    """Apply the registered rule once the first batch has finished, and record the result."""
-    target = paths.DESIGN / "replicates.json"
-    if target.exists():
-        record, _ = read_record(target.read_bytes())
-        print("design/replicates.json exists already:", record["replicates"] if record else "it does not read as the rule's record")
-        return 1
+def wave_1_gate() -> tuple[list[dict], list[str], str | None]:
+    """Wave 1's answer rows as the rule reads them, each wave-1 context's status in the private store, and
+    why the rows do not pass the checks the analysis applies (None when they pass). The rule waits for the
+    blinded readings too, since an answer in review would otherwise be missing from the spreads. The
+    spreads come from outputs/answers.csv, so both tables must carry their registered headers and whole
+    rows, and the answers table must hold exactly the answers of wave 1's passed attempts in the store,
+    each under its context's design columns and with a finite value in its question's registered range,
+    with no other wave-1 row and no wave-1 context passed twice. One reading of the table serves both the
+    check and the rule. `write_replicates` writes the rule's record only when the rows pass, and dispatch
+    sends wave 3 only while they pass and the rule on them still gives the record's number. A table or a
+    store record that cannot be read raises."""
     contexts = store.design_rows()
     wave1 = [r for r in contexts if r["wave"] == 1]
     metas = [store.read_meta(r["context"]) for r in wave1]
     status = [store.summary(m)["status"] for m in metas]
-    # The rule waits for the blinded readings too: an answer in review would otherwise be missing from
-    # the spreads.
     open_ = sum(s in ("due", "live", "review") for s in status)
     if open_:
-        print(f"the first batch has not finished: {open_} of {len(wave1)} contexts still running or awaiting a reading")
-        return 1
-    # The spreads come from outputs/answers.csv, so wave 1's rows there must pass the checks the analysis
-    # applies: both tables under their registered headers and whole, and exactly the answers of wave 1's
-    # passed attempts in the store, each under its context's design columns, with no other wave-1 row.
-    # One reading of the table serves both the check and the rule.
+        return [], status, f"the first batch has not finished: {open_} of {len(wave1)} contexts still running or awaiting a reading"
     answers, cut, header = answer_table()
     _, cut_attempts, header_attempts = attempt_table()
     for name, ok, n in (("answers", header, cut), ("attempts", header_attempts, cut_attempts)):
         if not ok:
-            print(f"the header of outputs/{name}.csv differs from its registered columns: run `cutoff collect` first")
-            return 1
+            return [], status, f"the header of outputs/{name}.csv differs from its registered columns: run `cutoff collect` first"
         if n:
-            print(f"outputs/{name}.csv holds {_rows(n)} with a missing or extra column: run `cutoff collect` first")
-            return 1
+            return [], status, f"outputs/{name}.csv holds {_rows(n)} with a missing or extra column: run `cutoff collect` first"
     ids = {r["context"] for r in wave1}
     answers = [row for row in answers if row["context"] in ids or row["wave"] == 1]
-    agree = table_agreement(answers, {r["context"]: m["attempts"] for r, m in zip(wave1, metas)}, contexts)
+    attempts = {r["context"]: m["attempts"] for r, m in zip(wave1, metas)}
+    agree = table_agreement(answers, attempts, contexts)
     off = rows_off_design(answers, contexts)
     if agree["attempts_with_wrong_rows"] or agree["rows_without_attempt"] or off:
-        print(f"outputs/answers.csv does not hold exactly wave 1's passed answers ({agree['attempts_with_wrong_rows']} passed "
-              f"attempts lack their answer rows or repeat one, {agree['rows_without_attempt']} answer rows come from no passed "
-              f"attempt, {off} answer rows differ from their context's design columns): run `cutoff collect` first")  # fmt: skip
+        return [], status, (f"outputs/answers.csv does not hold exactly wave 1's passed answers ({agree['attempts_with_wrong_rows']} "
+                            f"passed attempts lack their answer rows or repeat one, {agree['rows_without_attempt']} answer rows "
+                            f"come from no passed attempt, {off} answer rows differ from their context's design columns): run "
+                            "`cutoff collect` first")  # fmt: skip
+    if bad := sum(not in_range(row) for row in answers):
+        return [], status, (f"outputs/answers.csv holds {_rows(bad, 'wave-1 answer row')} whose value is not a finite number in "
+                            "its question's registered range: run `cutoff collect` first")  # fmt: skip
+    if twice := passed_twice(attempts):
+        return [], status, (f"{twice} wave-1 context{'s hold' if twice != 1 else ' holds'} more than one passed attempt in the "
+                            "private store: read their records before the rule runs")  # fmt: skip
+    return answers, status, None
+
+
+def write_replicates() -> int:
+    """Apply the registered rule once the first batch has finished and its rows pass the analysis's checks
+    (`wave_1_gate`), and record the result, once."""
+    target = paths.DESIGN / "replicates.json"
+    record, state, _ = load_record(target)
+    if state != "missing":
+        print("design/replicates.json exists already:", record["replicates"] if record else "it does not read as the rule's record")
+        return 1
+    answers, status, problem = wave_1_gate()
+    if problem:
+        print(problem)
         return 1
     r, spread, fallback = rule_now(answers)
     record = {
         "replicates": r,
         "decided_at": store.now(),
         "first_batch_contexts_passed": status.count("passed"),
-        "first_batch_contexts": len(wave1),
+        "first_batch_contexts": len(status),
         "fallback": fallback,
         "spread": spread,
         "required_se": {q: design.required_se(q) for q in design.PRIMARY},
@@ -504,6 +566,11 @@ def _standing_lines(result: dict) -> list[str]:
         for name, wrong in (result.get("wrong_header") or {}).items():
             if wrong:
                 why.append(f"the header of outputs/{name}.csv differs from its registered columns")
+        if bad := result.get("values_out_of_range"):
+            why.append(f"{_rows(bad, 'answer row')} hold{'s' if bad == 1 else ''} a value that is not a finite number in its "
+                       "question's registered range")  # fmt: skip
+        if twice := result.get("contexts_passed_twice"):
+            why.append(f"{twice} context{'s hold' if twice != 1 else ' holds'} more than one passed attempt")
         lines += [f"**INTERIM.** {'; '.join(why).capitalize()}. The registered analysis runs once, when no context stays "
                   "open, the answer and attempt tables are whole and agree, and the rule's record stands; nothing below "
                   "is a registered result.", ""]  # fmt: skip
@@ -643,19 +710,36 @@ def attempt_states() -> dict[str, list[dict]]:
 
 def read_record(data: bytes | None) -> tuple[dict | None, str]:
     """The replicate rule's record from the bytes of `design/replicates.json` (None when the file is
-    missing), and whether the file is `missing`, `reads`, or is `unreadable`. A file reads only as a
-    JSON object whose "replicates" is a whole number from 3 to 6; any other file counts as a missing
-    record, and reading it never raises."""
+    missing), and whether the file is `missing`, `reads`, or is `unreadable`: the one decoder of the record,
+    which dispatch uses too (`load_record`). A file reads only as UTF-8 with no byte-order mark, holding a
+    JSON object with no NaN, Infinity or -Infinity at any depth (`decode_json`), whose "replicates" is an
+    integer, not true or false, from 3 to 6. Any other file counts as a missing record, and reading it
+    never raises."""
     if data is None:
         return None, "missing"
     try:
-        record = json.loads(data)
+        # Strict UTF-8: UTF-16, UTF-32 and stray bytes raise here, and `json.loads` refuses text that opens
+        # with a byte-order mark, which it would skip in bytes.
+        record = decode_json(data.decode("utf-8"))
     except (ValueError, RecursionError):
         return None, "unreadable"
     n = record.get("replicates") if isinstance(record, dict) else None
     if not isinstance(n, int) or not design.R_BASE <= n <= design.R_MAX:  # JSON's true and false read as 1 and 0
         return None, "unreadable"
     return record, "reads"
+
+
+def load_record(path: Path | None = None) -> tuple[dict | None, str, bytes | None]:
+    """`design/replicates.json` (or `path`) read once and decoded by `read_record`: the record, whether the
+    file is missing, reads or is unreadable, and the bytes read (None when none were). With no file there
+    the record is missing; a folder, or a file that cannot be opened, is unreadable. It never raises."""
+    try:
+        data = (paths.DESIGN / "replicates.json" if path is None else path).read_bytes()
+    except FileNotFoundError:
+        return None, "missing", None
+    except OSError:
+        return None, "unreadable", None
+    return (*read_record(data), data)
 
 
 def design_table(data: bytes) -> list[dict]:
@@ -687,19 +771,21 @@ def read_tables() -> dict:
              "reference": paths.DESIGN / "reference.json"}  # fmt: skip
     data: dict = {}
     for name, path in files.items():
+        if name == "record":  # a folder or a file that cannot be opened counts as unreadable, as dispatch counts it
+            record, record_file, data[name] = load_record(path)
+            continue
         try:
             data[name] = path.read_bytes()
         except FileNotFoundError:
-            if name not in ("attempts", "record"):  # the analysis cannot run without the others
+            if name != "attempts":  # the analysis cannot run without the others
                 raise
             data[name] = None
     (answers, cut_answers, header_answers) = answer_table(data=data["answers"])
     (attempts, cut_attempts, header_attempts) = attempt_table(data["attempts"]) if data["attempts"] is not None else ({}, 0, True)
-    record, record_file = read_record(data["record"])
     read = {rel: hashlib.sha256(data[name]).hexdigest() for name, path in files.items()
             if data[name] is not None and (rel := _rel(path)) is not None}  # fmt: skip
     return {"answers": answers, "attempts": attempts, "record": record, "record_file": record_file,
-            "contexts": design_table(data["contexts"]), "reference": json.loads(data["reference"]),
+            "contexts": design_table(data["contexts"]), "reference": decode_json(data["reference"]),
             "wrong_columns": {"answers": cut_answers, "attempts": cut_attempts},
             "wrong_header": {"answers": not header_answers, "attempts": not header_attempts}, "read": read}  # fmt: skip
 
@@ -810,8 +896,10 @@ def _main() -> int:
     tables = read_tables()
     reference = tables["reference"]
     r = replicates_used(tables["record"])
-    result = analyze(select(tables["answers"], max_replicate=r), reference)
-    strict = analyze(select(tables["answers"], max_replicate=r, strict=True), reference)
+    # A value that is not a finite number in its question's range counts for nothing and keeps the run interim.
+    good = [row for row in tables["answers"] if in_range(row)]
+    result = analyze(select(good, max_replicate=r), reference)
+    strict = analyze(select(good, max_replicate=r, strict=True), reference)
     result["replicates"] = r
     result["design"] = design_counts(r, tables["attempts"], tables["contexts"])
     result["replicate_rule"] = replicate_record(r, tables)
@@ -820,25 +908,31 @@ def _main() -> int:
     result["rows_off_design"] = rows_off_design(tables["answers"], tables["contexts"])
     result["rows_with_wrong_columns"] = tables["wrong_columns"]
     result["wrong_header"] = tables["wrong_header"]
+    result["values_out_of_range"] = len(tables["answers"]) - len(good)
+    result["contexts_passed_twice"] = passed_twice(tables["attempts"])
     # Complete: no counted context stays open, each table has its registered header and every row of it
     # is whole, the answers table holds exactly the passed attempts' answers, each under its context's
-    # design columns, and the number of contexts a share is the one on the rule's own record, which
-    # still agrees with the rule. Tables from two collections, a table cut inside a row or under another
-    # header, or a missing, unreadable or edited record leave the run interim.
+    # design columns with a finite value in its question's range, no context passed twice, and the number
+    # of contexts a share is the one on the rule's own record, which still agrees with the rule. Tables
+    # from two collections, a table cut inside a row or under another header, a value out of range, a
+    # context passed twice, or a missing, unreadable or edited record leave the run interim.
     rule, agree = result["replicate_rule"], result["tables"]
-    rows_agree = not agree["attempts_with_wrong_rows"] and not agree["rows_without_attempt"] and not result["rows_off_design"]
+    rows_agree = (not agree["attempts_with_wrong_rows"] and not agree["rows_without_attempt"] and not result["rows_off_design"]
+                  and not result["values_out_of_range"] and not result["contexts_passed_twice"])  # fmt: skip
     whole = not any(result["rows_with_wrong_columns"].values()) and not any(result["wrong_header"].values())
     record_stands = rule["recorded"] is not None and rule["agree"] and rule["used"] == rule["recorded"]
     result["complete"] = result["design"]["open"] == 0 and rows_agree and whole and record_stands
     for key in ("replicates", "design", "replicate_rule", "record_file", "tables", "rows_off_design", "rows_with_wrong_columns",
-                "wrong_header", "complete"):  # fmt: skip
+                "wrong_header", "values_out_of_range", "contexts_passed_twice", "complete"):  # fmt: skip
         strict[key] = result[key]
     # The registration's own check reads the same tables to see whether any context went out; here this
     # run's one reading says so. It judges each registered file this run read by the bytes it read.
     sent = bool(tables["answers"] or tables["attempts"] or any(tables["wrong_columns"].values()))
     reg = registration.changes(sent=sent, read=tables["read"])
     paths.OUTPUTS.mkdir(exist_ok=True)
-    (paths.OUTPUTS / "results.json").write_text(json.dumps({"registration": reg, "main": result, "strict": strict}, indent=1) + "\n")
+    # allow_nan=False: a run that would write NaN or an infinity raises, and `main` leaves the fixed note instead.
+    both = json.dumps({"registration": reg, "main": result, "strict": strict}, indent=1, allow_nan=False)
+    (paths.OUTPUTS / "results.json").write_text(both + "\n")
     text = report(result, strict, reg)
     (paths.OUTPUTS / "results.md").write_text(text)
     print(text)

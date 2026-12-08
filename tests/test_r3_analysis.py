@@ -16,7 +16,7 @@ from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAtt
 from opentimestamps.core.op import OpSHA1
 from opentimestamps.core.serialize import BytesSerializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile
-from test_analysis import LATE, public_tables, wave_1_passed, write_public
+from test_analysis import LATE, in_range, public_tables, wave_1_passed, write_public
 from test_bookkeeping import REAL_REGISTRATION_PROBLEMS, mock_stamp, pass_one, ready, write_manifest  # noqa: F401
 
 from cutoff import analysis as A
@@ -107,7 +107,7 @@ def test_a_failed_attempts_rows_never_stand_in_for_the_passed_attempts(monkeypat
 def test_a_record_written_after_the_reading_never_enters_it(monkeypatch):
     """A tick can write the rule's record while the analysis runs. The run read no record, so it counts
     three contexts a share and stays interim; it never sets the later record beside the earlier tables."""
-    rows = mock_rows(sd=10.0)
+    rows = in_range(mock_rows(sd=10.0))
     settled(monkeypatch, rows, record=None)
     rule = A.rule_now()[0]
     assert rule >= 4
@@ -130,7 +130,7 @@ def test_a_run_that_counts_another_number_of_contexts_than_the_record_says_is_in
     """The record says four a share and the rule still gives four, but the analysis counted three, where
     every context has passed. Completion checks the number it used against the record, not only the
     record against the rule."""
-    rows = mock_rows(sd=10.0)
+    rows = in_range(mock_rows(sd=10.0))
     settled(monkeypatch, rows, record=None)
     rule = A.rule_now()[0]
     assert rule >= 4
@@ -277,7 +277,7 @@ def test_the_interim_sentence_names_the_table_condition_when_only_the_tables_dis
 def test_the_interim_sentence_names_every_condition_that_failed(monkeypatch):
     """Contexts still run, the record disagrees with the rule, a passed attempt lacks its rows and a row
     is cut: the sentence names all four."""
-    rows = mock_rows(sd=10.0)
+    rows = in_range(mock_rows(sd=10.0))
     settled(monkeypatch, rows, record=3)
     assert A.rule_now()[0] >= 4
     write_public([r for r in rows if r["context"] not in LATE[:2]], live=LATE[2:])

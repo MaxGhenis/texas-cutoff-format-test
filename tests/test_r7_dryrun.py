@@ -699,8 +699,14 @@ def test_a_replicate_record_that_does_not_read_lets_no_wave_3_context_go_and_rai
 
 @pytest.mark.parametrize("n", range(design.R_BASE, design.R_MAX + 1))
 def test_a_replicate_record_that_reads_sets_how_far_wave_3_goes(monkeypatch, capsys, tmp_path, n):
+    from cutoff import analysis
+
     rows = store.design_rows()
     monkeypatch.setattr(paths, "DESIGN", tmp_path)
+    # Wave 1's rows pass the rule's own checks, and the rule on them gives n (fix run 8, D2: a record counts
+    # only while it agrees with the rule; tests/test_r8_analysis.py checks that on MOCK tables).
+    monkeypatch.setattr(analysis, "wave_1_gate", lambda: ([], [], None))
+    monkeypatch.setattr(analysis, "rule_now", lambda answers: (n, None, None))
     (tmp_path / "replicates.json").write_text(json.dumps({"replicates": n, "MOCK": "other fields stay"}))
     assert dispatch.replicates_allowed() == n and capsys.readouterr().out == ""
     metas = {r["context"]: {"attempts": [{"attempt": 1, "state": "passed"}] if r["wave"] == 1 else []} for r in rows}
