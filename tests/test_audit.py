@@ -21,7 +21,7 @@ def claude_record():
     argv = ["claude", "-p", "--model", audit.CLAUDE_MODEL, "--session-id", "MOCK-session", "--output-format", "stream-json",
             "--verbose", "--permission-mode", "plan", "--tools", "Read,Glob,Grep", "--allowedTools", "Read,Glob,Grep",
             "--setting-sources", "", "--safe-mode", "--no-chrome", "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
-            "--disable-slash-commands", "--add-dir", SANDBOX, "--settings", '{"env":{"MOCK_WATCHDOG":"0"}}']  # fmt: skip
+            "--disable-slash-commands", "--add-dir", SANDBOX, "--settings", '{"env":{"CLAUDE_CODE_RETRY_WATCHDOG":"0"}}']  # fmt: skip
     events = [
         {"type": "system", "subtype": "init", "model": audit.CLAUDE_MODEL, "tools": ["Read", "Glob", "Grep"],
          "mcp_servers": [], "cwd": SANDBOX},
@@ -199,7 +199,8 @@ CLAUDE_RULES = {
     "a message that names no model": (lambda r: r["events"].insert(-1, {"type": "assistant", "message": {"content": []}}), "no model named", 1),
     "an assistant event with no message": (lambda r: r["events"].insert(-1, {"type": "assistant"}), "no model named", 1),
 }
-# The nine Codex flags the README lists, written out here so that dropping one from the audit fails a test.
+# The nine Codex flags behind the settings the README lists for Sol, written out here so that dropping one from the
+# audit fails a test.
 CODEX_REQUIRED = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "project_doc_max_bytes=0",
                   "features.multi_agent=false", "features.multi_agent_v2=false", "features.memories=false", 'web_search="disabled"')  # fmt: skip
 CODEX_RULES = {

@@ -7,31 +7,40 @@ prompt as sent) and checks, by family:
 - **Opus** (Claude Code): the launch pins `claude-opus-5-5`, offers only the three file-reading tools
   in plan mode, and loads no settings file, memory or MCP server. It holds no argument beyond the ones
   `CLAUDE_BARE` and `CLAUDE_VALUED` name, each valued flag once, so nothing adds to the system prompt;
-  its inline setting holds environment variables and nothing else. The stream's one init event agrees;
-  every assistant message names that model; the result's usage lists that model only; Subfleet attests
-  it.
-- **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session
-  that writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
+  its inline setting holds environment variables and nothing else, and the only one it may set is
+  Subfleet's watchdog (`CLAUDE_ENV`), to any text. The stream's one init event agrees; every assistant
+  message names that model; the result's usage lists that model only; Subfleet attests it. The audit
+  lists no event types for Claude Code, whose types change from version to version; it reads tool calls
+  from assistant messages, and the launch adds no partial messages, since `--include-partial-messages`
+  is an argument the audit does not know.
+- **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session that
+  writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
   search and multi-agent mode off. It holds no argument beyond the ones `CODEX_BARE` and `CODEX_VALUED`
   name, and sets only features switched off and the five values in `CODEX_SETTINGS`. Codex applies each
   `-c` key as a dotted path into one configuration tree, in order, so no key may appear twice or lie on
   another's path (`features.memories.x` under `features.memories`), whatever space or quotes stand
-  around a name. The stream holds one turn, started and completed, and none failed. Of the errors Codex
-  writes on the way, two notices of a dropped connection fail nothing: that it is reconnecting, an event
-  (`CODEX_RETRY`), and that the connection came back over HTTPS, an item (`CODEX_NOTICE`). Every other
-  error event or item fails the context. A read-only Codex
-  session keeps a shell, so the stream check is what fails a context that runs a command. An isolated
-  ephemeral Codex session leaves no served-model record that Subfleet can attest, so the pin in the
-  launch record is the evidence; the audit records the model the answer names.
+  around a name. Codex's answer file (`--output-last-message`), when the launch names one, is an
+  absolute path outside the sandbox. Every event in the stream has a type Codex documents
+  (`CODEX_EVENTS`), and every item event holds an item that is a JSON object. The stream holds one turn,
+  started and completed, and none failed; the answer is the last agent message completed between the
+  turn's start and its completion, and that message must hold text. Of the errors Codex writes on the
+  way, two notices of a dropped connection fail nothing: that it is reconnecting, an event
+  (`CODEX_RETRY`), and that the connection came back over HTTPS, an item (`CODEX_NOTICE`). After its
+  fixed words, each notice holds no control character (C0, DEL or C1), line or paragraph separator, or
+  byte-order mark. Every other error event or item fails the context. A read-only Codex session keeps a
+  shell, so the stream check is what fails a context that runs a command. An isolated ephemeral Codex
+  session leaves no served-model record that Subfleet can attest, so the pin in the launch record is the
+  evidence; the audit records the model the answer names.
 - **Both:** the context called no tool; the prompt it received matches its registered prompt, byte
   for byte; and its working folder is the sandbox. The audit reads a launch's arguments once, left to
   right (`_Launch`): a flag that takes a value takes the next argument, so a required setting or switch
   given as another flag's value counts as missing. Any spelling the audit does not list, such as
   `--config`, `-c=key=value` or `-ckey=value`, counts as an argument it does not know and fails the
   context. A launch or finalization record, attestation or outcome that is not a JSON object fails the
-  context with a fixed problem, and so does a stream line whose JSON the parser cannot read (nested too
-  deep, or a number too long). No record that parses as JSON makes the audit raise: a field of the wrong
-  type reads as empty or fails the check that reads it.
+  context with a fixed problem. So does any line of the stream that is not blank and does not read as
+  exactly one JSON object (`_read`): text beside an event, two events on one line, JSON of another kind,
+  or JSON the parser cannot read (nested too deep, or a number too long). No record that parses as JSON
+  makes the audit raise: a field of the wrong type reads as empty or fails the check that reads it.
 
 Each problem the audit reports goes to the public tables, so a problem gives a count or a fixed text
 where a list would name a lane's tools, servers, folders or models, and the public model field names
@@ -59,15 +68,24 @@ CLAUDE_TOOLS = {"Read", "Glob", "Grep"}
 # What a Codex stream may hold besides its turn events: the model's messages and reasoning, and its own
 # to-do notes. Anything else (a command, a file change, a web search, an MCP call, an error) fails.
 CODEX_ITEMS = {"agent_message", "reasoning", "todo_list"}
+# The event types Codex documents for `codex exec --json`. Any other type, or none, fails the context.
+CODEX_EVENTS = frozenset({"thread.started", "turn.started", "turn.completed", "turn.failed", "item.started",
+                          "item.updated", "item.completed", "error"})  # fmt: skip
+CODEX_ITEM_EVENTS = ("item.started", "item.updated", "item.completed")
+# What may follow a notice's fixed words: any character but a control character (C0, DEL, C1), U+2028,
+# U+2029 or U+FEFF, so the notice stays one line of visible text.
+_TAIL = r"[^\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff]"
 # The one error item that fails nothing: Codex's notice that a dropped connection came back over HTTPS.
 # The session, its prompt and its settings stay as they were, and the turn check still needs the turn to
 # complete. Codex writes the cause after the fixed words. Any other error item fails the context, such
 # as Codex's notice that it ignored a setting.
-CODEX_NOTICE = re.compile(r"Falling back from WebSockets to HTTPS transport\.[^\r\n]{0,200}")
+CODEX_NOTICE = re.compile(rf"Falling back from WebSockets to HTTPS transport\.{_TAIL}{{0,200}}")
 # The one top-level `error` event that fails nothing: Codex's notice that it is trying a dropped connection
 # again. Codex writes the count of tries or the cause after the fixed word, on one line. The turn check still
 # needs the turn to complete. Any other top-level error fails the context.
-CODEX_RETRY = re.compile(r"Reconnecting\.\.\.[^\r\n]{0,500}")
+CODEX_RETRY = re.compile(rf"Reconnecting\.\.\.{_TAIL}{{0,500}}")
+# The one environment variable a Claude launch's inline setting may set: Subfleet's retry watchdog.
+CLAUDE_ENV = frozenset({"CLAUDE_CODE_RETRY_WATCHDOG"})
 CODEX_FLAGS = (
     "--json",  # the stream this audit reads
     "--ephemeral",
@@ -84,22 +102,29 @@ CODEX_FLAGS = (
 _NONE = re.compile(r"^\W*(?:none|nothing|n/?a)\W*$", re.I)
 
 
+_DECODER = json.JSONDecoder()
+
+
 def _read(stream: str) -> tuple[list[dict], int]:
-    """The JSON objects in an event stream, one per line, and how many lines hold JSON the parser cannot
-    read: nested too deep, or a number too long. Lines end at a newline only: a JSON string may hold
-    U+2028 or U+0085 raw, which `str.splitlines` would split on."""
-    out, unread = [], 0
+    """The JSON objects in an event stream, one per line, and how many lines are neither blank nor exactly
+    one JSON object. A line is the text between two line feeds: a JSON string may hold U+2028 or U+0085
+    raw, which `str.splitlines` would split on. Only the spaces and tabs around a line and one carriage
+    return at its end are dropped, so text beside an event, two events on one line, JSON of another kind
+    and JSON the parser cannot read (nested too deep, or a number too long) each count as such a line."""
+    out, odd = [], 0
     for raw in stream.split("\n"):
+        line = (raw[:-1] if raw.endswith("\r") else raw).strip(" \t")
+        if not line:
+            continue
         try:
-            e = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
+            e, end = _DECODER.raw_decode(line)
         except (ValueError, RecursionError):
-            unread += 1
-            continue
-        if isinstance(e, dict):
+            e, end = None, 0
+        if end == len(line) and isinstance(e, dict):
             out.append(e)
-    return out, unread
+        else:
+            odd += 1
+    return out, odd
 
 
 def events(stream: str) -> list[dict]:
@@ -251,6 +276,27 @@ def _allowed(item: dict) -> bool:
     return _kind(item) == "error" and isinstance(message, str) and CODEX_NOTICE.fullmatch(message) is not None
 
 
+def _documented(event: dict) -> bool:
+    """Whether a Codex event has a type Codex documents (`CODEX_EVENTS`) and, for an item event, holds an item
+    that is a JSON object."""
+    kind = event.get("type")
+    if not (isinstance(kind, str) and kind in CODEX_EVENTS):
+        return False
+    return kind not in CODEX_ITEM_EVENTS or isinstance(event.get("item"), dict)
+
+
+def _outside(path, folder) -> bool:
+    """Whether `path` is absolute and, once both resolve, lies outside `folder` (the folder itself counts as
+    inside). A path no file system can hold, such as one with a null character, does not."""
+    if not (isinstance(path, str) and os.path.isabs(path)):
+        return False
+    try:
+        inner, outer = os.path.realpath(path), os.path.realpath(str(folder))
+        return os.path.commonpath([inner, outer]) != outer
+    except (ValueError, OSError):
+        return False
+
+
 def _same_folder(a, b) -> bool:
     """Whether the folder a record names is `b`. A value that is no text is not, and neither is a path no
     file system can hold, such as one with a null character."""
@@ -313,6 +359,8 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         if not (isinstance(setting, dict) and set(setting) == {"env"} and isinstance(env, dict)
                 and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())):  # fmt: skip
             problems.append("launch: --settings holds more than environment variables")
+        elif set(env) - CLAUDE_ENV:
+            problems.append(f"launch: --settings sets {len(set(env) - CLAUDE_ENV)} environment variable(s) beyond Subfleet's watchdog")
     for payload in args.values.get("--mcp-config", []):
         try:
             servers = json.loads(payload)
@@ -326,7 +374,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
     if not _same_folder(launch.get("cwd"), sandbox):
         problems.append("launch: the working folder is not the sandbox")
     if unread:
-        problems.append(f"stream: {unread} line(s) hold JSON the audit cannot read")
+        problems.append(f"stream: {unread} line(s) that do not read as one JSON object")
     inits = [e for e in evs if e.get("type") == "system" and e.get("subtype") == "init"]
     if len(inits) != 1:
         problems.append(f"stream: {len(inits)} init events")
@@ -382,10 +430,12 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
 
 def codex_final(evs: list[dict]) -> tuple[str, str | None]:
     """The final message of a `codex exec --json` stream, and why its turn did not finish cleanly (None
-    when it did): one turn, started and completed, none failed, the completion last among the turn
-    events, and a completed agent message with text; the final message is the last such."""
+    when it did): one turn, started and completed, none failed, and the completion last among the turn
+    events. The final message is the text of the last agent message completed between `turn.started` and
+    `turn.completed`, and it must hold more than white space. An agent message whose text is not a
+    string, or one completed outside the turn, does not count."""
     started = completed = failed = 0
-    last_turn, final = None, ""
+    last_turn, final, inside = None, "", False
     for e in evs:
         kind = e.get("type")
         if kind in ("turn.started", "turn.completed", "turn.failed"):
@@ -393,7 +443,8 @@ def codex_final(evs: list[dict]) -> tuple[str, str | None]:
             completed += kind == "turn.completed"
             failed += kind == "turn.failed"
             last_turn = kind
-        elif kind == "item.completed":
+            inside = kind == "turn.started" or (inside and kind != "turn.completed")
+        elif kind == "item.completed" and inside:
             item = e.get("item")
             if isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
                 final = item["text"]
@@ -439,10 +490,15 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
         (kv[0].startswith("features.") and kv[1] == "false") or CODEX_SETTINGS.get(kv[0]) == kv[1])]  # fmt: skip
     if odd:
         problems.append(f"launch: {len(odd)} setting(s) beyond a feature switched off and the five the audit names")
+    if not all(_outside(path, sandbox) for path in args.values.get("--output-last-message", [])):
+        problems.append("launch: --output-last-message is not an absolute path outside the sandbox")
     if not _same_folder(launch.get("cwd"), sandbox):
         problems.append("launch: the working folder is not the sandbox")
     if unread:
-        problems.append(f"stream: {unread} line(s) hold JSON the audit cannot read")
+        problems.append(f"stream: {unread} line(s) that do not read as one JSON object")
+    strange = sum(not _documented(e) for e in evs)
+    if strange:
+        problems.append(f"stream: {strange} event(s) of a type Codex does not document or with no item object")
     if sum(e.get("type") == "thread.started" for e in evs) != 1:
         problems.append("stream: not exactly one thread")
     calls = [

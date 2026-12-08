@@ -276,7 +276,7 @@ def test_a_field_that_is_absent_or_null_raises_no_shape_problem():
 
 # The rest of verify-malformed's audit lines: no record that parses as JSON makes the audit raise.
 
-UNREAD = "line(s) hold JSON the audit cannot read"
+UNREAD = "line(s) that do not read as one JSON object"
 DEEP = "[" * 100_000 + "]" * 100_000
 LONG_NUMBER = '{"type": "MOCK", "n": ' + "1" * 5_000 + "}"
 
@@ -296,11 +296,13 @@ def test_a_stream_line_the_parser_cannot_read_fails_the_context(kind, record, li
 
 
 @pytest.mark.parametrize("kind, record", BOTH)
-def test_a_stream_line_that_holds_no_json_or_no_object_still_counts_for_nothing(kind, record):
+def test_a_stream_line_that_holds_no_json_or_no_object_fails_the_context(kind, record):
+    """Round 7: a non-blank line that is not exactly one JSON object fails the context."""
     rec = record()
     text = "MOCK not json\n[1, 2]\n\n" + stream(rec["events"]) + '"MOCK"\n{"type": "MOCK", "n": \n'
     out = audit_text(kind, text, rec)
-    assert out["passed"] and out["problems"] == []
+    assert out["problems"] == [f"stream: 4 {UNREAD}"] and not out["passed"] and out["final"] == FINAL
+    assert audit.events(text) == rec["events"]
 
 
 @pytest.mark.parametrize("tools", [5, True, 1.5, [["Read"]], [{"name": "Read"}], ["Read", ["Bash"]]])
