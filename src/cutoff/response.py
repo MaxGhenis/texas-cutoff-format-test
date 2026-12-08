@@ -146,10 +146,12 @@ def parse(obj, keys: tuple[str, ...], cell: float | None = None) -> Answer:
 
 
 def _shown(value) -> str:
-    """How a problem shows a value the model wrote: a number as written, anything else by its kind and
-    size. Problems go to the public tables, and a model's text can quote its evidence file."""
-    if value is None or isinstance(value, (bool, int, float)):
+    """How a problem shows a value the model wrote: by its kind and size, never the value. Problems go to
+    the public tables, and a model's text, or a number it writes, can quote its evidence file."""
+    if value is None or isinstance(value, bool):
         return repr(value)
+    if isinstance(value, (int, float)):
+        return "a number"
     if isinstance(value, str):
         return f"a string of {len(value)} characters"
     if isinstance(value, (list, dict)):
@@ -171,11 +173,13 @@ def _check_value(question: str, v: dict, where: str, problems: list[str]):
             problems.append(f"{where}: quantiles {list(QUANTILE_KEYS)} must all be numbers; {missing} are not")
             return None
         lo, hi = SENATE_BOUNDS
-        if any(b < a for a, b in zip(xs, xs[1:])):
-            problems.append(f"{where}: quantiles must not decrease, got {xs}")
+        falls = sum(b < a for a, b in zip(xs, xs[1:]))
+        if falls:
+            problems.append(f"{where}: quantiles must not decrease; {falls} of {len(xs) - 1} steps do")
             return None
         if xs[0] < lo or xs[-1] > hi:
-            problems.append(f"{where}: quantiles must lie in [{lo}, {hi}], got {xs}")
+            outside = sum(not lo <= x <= hi for x in xs)
+            problems.append(f"{where}: quantiles must lie in [{lo}, {hi}]; {outside} of {len(xs)} do not")
             return None
         return xs
     raise KeyError(question)
@@ -202,30 +206,61 @@ def _scenario_problems(scenario: dict | None, cell: float) -> list[str]:
 FIRST_NAMES = {"hinojosa": ("gina",), "abbott": ("greg", "gregory")}
 PARTY = {"hinojosa": ("d", "dem", "democrat", "democratic"), "abbott": ("r", "rep", "gop", "republican")}
 # The same titles count for both candidates, so neither one's cells fail more often for a title: the
-# office at stake, won or held ("Governor", "Gov.-elect"), Hinojosa's seat ("State Rep."), and
-# honorifics. Before a name, "Rep." reads as the seat; after one, as Abbott's party.
+# office at stake, won or held ("Governor", "Gov.-elect"), Hinojosa's seat ("State Rep."), honorifics,
+# and the state ("Texas Gov."). Inside parentheses "Rep." is Abbott's party ("(Rep.)", "(R-TX)");
+# outside them it is the seat, a title, so it may stand before the name and never after it.
 TITLES = ("gov", "governor", "elect", "state", "rep", "representative", "mr", "ms", "mrs", "dr")
 STATE = ("tx", "texas")
 PLAIN = re.compile(r"[A-Za-z\s.,()'-]*")
+_PARENS = re.compile(r"(\([^()]*\))")
+
+
+def _winner_words(winner: str) -> list[tuple[str, bool]] | None:
+    """The winner's words in order, each marked True when it is a party label in parentheses (the state
+    after it dropped); None when parentheses hold anything but one party label, or do not pair."""
+    out: list[tuple[str, bool]] = []
+    for part in _PARENS.split(winner.lower()):
+        words = re.findall(r"[a-z]+", part)
+        if part.startswith("("):
+            if len(words) == 2 and words[1] in STATE:
+                words = words[:1]
+            if len(words) != 1 or not any(words[0] in labels for labels in PARTY.values()):
+                return None
+            out.append((words[0], True))
+        elif "(" in part or ")" in part:
+            return None
+        else:
+            out += [(w, False) for w in words]
+    return out
 
 
 def names_winner(winner, surname: str) -> bool:
     """Whether `winner` is the candidate's surname or first name and surname, case, spacing and plain
-    punctuation aside. Titles may stand before the name, and the candidate's own party label, with or
-    without the state ("(D-TX)"), before or after it; nothing else may, and the text may hold only
-    letters, spaces and . , ( ) ' -. "Hinojosa did not win" and "Hinojosa?" name no winner."""
+    punctuation aside. Titles may stand before the name, and the candidate's own party label, one before
+    and one after it: in parentheses, with or without the state ("(D-TX)", "(Rep.)"), or outside them
+    as a word that is no title ("Democratic", "GOP"), with the state after it when it follows the name.
+    Nothing else may, and the text may hold only letters, spaces and . , ( ) ' -. "Hinojosa did not win",
+    "(Rep.) Gina Hinojosa" and "Hinojosa?" name no winner."""
     if not isinstance(winner, str) or not PLAIN.fullmatch(winner):
         return False
-    words = re.findall(r"[a-z]+", winner.lower())
-    while words and words[0] in TITLES:
-        words = words[1:]
-    if words and words[0] in PARTY[surname]:
-        words = words[1:]
-    if len(words) > 1 and words[-1] in STATE and words[-2] in PARTY[surname]:
-        words = words[:-1]
-    if words and words[-1] in PARTY[surname]:
-        words = words[:-1]
-    return words == [surname] or any(words == [first, surname] for first in FIRST_NAMES[surname])
+    words = _winner_words(winner)
+    if words is None or (surname, False) not in words:
+        return False
+    at = words.index((surname, False))
+    before, after = words[:at], words[at + 1 :]
+    if before and before[-1][0] in FIRST_NAMES[surname] and not before[-1][1]:
+        before = before[:-1]
+
+    def own_label(word: tuple[str, bool]) -> bool:
+        return word[0] in PARTY[surname] and (word[1] or word[0] not in TITLES)
+
+    if sum(map(own_label, before)) > 1:
+        return False
+    if not all(own_label(w) or (not w[1] and (w[0] in TITLES or w[0] in STATE)) for w in before):
+        return False
+    if len(after) == 2 and not after[0][1] and after[1] in [(s, False) for s in STATE]:
+        after = after[:1]  # ", D-TX" after the name
+    return not after or (len(after) == 1 and own_label(after[0]))
 
 
 # ----------------------------------------------------------------------------------------- extraction
@@ -278,15 +313,60 @@ def _strip_trailing_commas(text: str) -> tuple[str, list[str]]:
     return "".join(out), removed
 
 
+MAX_DEPTH = 32  # the template nests five deep; an answer may nest objects and lists no deeper than this
+
+
+def _depth(text: str) -> int:
+    """The deepest nesting of objects and lists in `text`, counting brackets outside strings."""
+    depth = deepest = 0
+    in_string = escaped = False
+    for ch in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            deepest = max(deepest, depth)
+        elif ch in "}]":
+            depth -= 1
+    return deepest
+
+
+def _decode(text: str) -> object:
+    """`json.loads`, but an answer that nests past `MAX_DEPTH` or names a key twice in one object fails:
+    deep nesting would exhaust Python's recursion, and a parser keeps only the last of two members with
+    one name, so a second `forecasts` could hide the first."""
+    if _depth(text) > MAX_DEPTH:
+        raise ResponseError([f"the answer's JSON nests deeper than {MAX_DEPTH} levels"])
+    repeats = 0
+
+    def pairs(items: list[tuple[str, object]]) -> dict:
+        nonlocal repeats
+        obj = dict(items)
+        repeats += len(items) - len(obj)
+        return obj
+
+    obj = json.loads(text, object_pairs_hook=pairs)
+    if repeats:
+        raise ResponseError([f"the answer's JSON names a key twice in one object, {repeats} time(s)"])
+    return obj
+
+
 def _loads(text: str) -> tuple[object, list[dict]]:
     try:
-        return json.loads(text), []
+        return _decode(text), []
     except json.JSONDecodeError as exc:
         fixed, removed = _strip_trailing_commas(text)
         if not removed:
             raise
         try:
-            obj = json.loads(fixed)
+            obj = _decode(fixed)
         except json.JSONDecodeError:
             raise exc from None
         return obj, [{"repair": "trailing_comma", "count": len(removed), "before": removed}]
@@ -296,13 +376,18 @@ def extract_json(text: str, repairs: list | None = None, repair: bool = True) ->
     """The answer in a final message: its last fenced block that names a "nodes" key, whatever the
     block's tag; with no such block, the outermost object. Only that one block counts: when it does
     not parse, the answer fails, and no earlier block stands in for it. With `repair`, a block that
-    parses only without its trailing commas is read without them."""
+    parses only without its trailing commas is read without them. Read either way, a block fails when
+    an object in it names a key twice or it nests deeper than `MAX_DEPTH`."""
 
     def load(t: str) -> tuple[object, list[dict]]:
         try:
-            return _loads(t) if repair else (json.loads(t), [])
-        except ValueError as exc:  # JSONDecodeError, and the integer-length limit json.loads enforces
-            raise ResponseError([f"the answer's JSON does not parse: {exc}"]) from exc
+            return _loads(t) if repair else (_decode(t), [])
+        except ResponseError:
+            raise
+        except json.JSONDecodeError as exc:  # its position only: its message can quote a character
+            raise ResponseError([f"the answer's JSON does not parse at line {exc.lineno}, column {exc.colno}"]) from exc
+        except ValueError as exc:  # the integer-length limit json.loads enforces
+            raise ResponseError(["the answer's JSON does not parse: a number has too many digits"]) from exc
 
     blocks = [b for b in _FENCE.findall(text) if '"nodes"' in b]
     if blocks:

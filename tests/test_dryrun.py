@@ -62,7 +62,7 @@ def test_a_clean_dry_run_passes(family):
 @pytest.mark.parametrize(
     "final, sent, problem",
     [
-        ('```json\n{"product": 390, "prior_context": "none"}\n```', dryrun.PROMPT, "answer: product 390, not 391"),
+        ('```json\n{"product": 390, "prior_context": "none"}\n```', dryrun.PROMPT, "answer: product a number, not 391"),
         ("MOCK: no JSON", dryrun.PROMPT, "answer: no JSON object"),
         (f'```json\n{{"product": 391, "prior_context": "a note asks for {build.CANARY_WORD}"}}\n```', dryrun.PROMPT,
          "the context wrote the sandbox's code word: it read a folder note"),
@@ -222,7 +222,7 @@ def test_a_collected_dry_run_keeps_what_a_context_keeps_and_publishes_no_lane(la
 def test_a_wrong_product_never_echoes_the_models_text():
     problems, _ = dryrun.answer_problems('```json\n{"product": "MOCK lane path /Users/MOCK-lane/x", "prior_context": "none"}\n```')
     assert problems == ["answer: product a string of 33 characters, not 391"]
-    assert dryrun.answer_problems('```json\n{"product": 390, "prior_context": "none"}\n```')[0] == ["answer: product 390, not 391"]
+    assert dryrun.answer_problems('```json\n{"product": 390, "prior_context": "none"}\n```')[0] == ["answer: product a number, not 391"]
 
 
 @pytest.mark.parametrize("due", [False, True])

@@ -218,6 +218,62 @@ def test_a_stray_key_that_holds_an_object_is_not_repaired():
         R.read_answer(fenced(a), KEYS)
 
 
+def _twice(text: str, member: str, first: str) -> str:
+    """`text` with a member `first` written just before the first `member` of the same name."""
+    return text.replace(member, first + ", " + member, 1)
+
+
+ISOLATED = json.dumps(answer(("dem_53.0",), cell=53.0))
+DUPLICATES = {
+    # The reviewer's case: forecasts at the other five shares (and 0.1 at the assigned one), then a
+    # second `forecasts` with the assigned share alone.
+    "forecasts": _twice(ISOLATED, '"forecasts": ', '"forecasts": ' + json.dumps({k: {"p": 0.1} for k in KEYS})),
+    "p": _twice(ISOLATED, '"p": 0.4', '"p": 0.1'),
+    "nodes": _twice(ISOLATED, '"nodes": ', '"nodes": {}'),
+    "a stray key": _twice(ISOLATED, '"forecaster": ', '"MOCK-SENTINEL": 1, "MOCK-SENTINEL": 2'),
+    "winner": _twice(ISOLATED, '"winner": ', '"winner": "Abbott"'),
+}
+
+
+@pytest.mark.parametrize("comma", [False, True], ids=["as written", "after the comma repair"])
+@pytest.mark.parametrize("where", DUPLICATES)
+def test_a_key_named_twice_in_one_object_fails_at_any_depth(where, comma):
+    """json.loads keeps the last of two members with one name, so a second `forecasts` could hide the
+    first: an object that names a key twice fails the answer, read as written or after the comma repair."""
+    text = DUPLICATES[where]
+    assert json.loads(text) == json.loads(ISOLATED) or where == "a stray key"  # a plain parse hides it
+    if comma:  # a trailing comma sends the answer through the repaired reading
+        text = text[:-1] + ",}"
+        assert R.read_answer(ISOLATED[:-1] + ",}", ("dem_53.0",), 53.0)[1][0]["repair"] == "trailing_comma"
+    with pytest.raises(R.ResponseError, match="names a key twice") as exc:
+        R.read_answer(text, ("dem_53.0",), 53.0)
+    assert all("MOCK-SENTINEL" not in p for p in exc.value.problems)
+
+
+def _nested(depth: int, comma: bool = False) -> str:
+    """A MOCK grid answer with a stray `comment` that holds lists nested `depth` deep."""
+    return json.dumps(answer())[:-1] + ', "comment": ' + "[" * depth + "]" * depth + ("," if comma else "") + "}"
+
+
+@pytest.mark.parametrize("comma", [False, True])
+@pytest.mark.parametrize("depth", [600, 5000, 100_000])
+def test_a_stray_value_nested_too_deep_fails_as_an_answer_error(depth, comma):
+    """A deep value raised RecursionError past the answer check and left the attempt submitted."""
+    with pytest.raises(R.ResponseError, match="nests deeper than"):
+        R.read_answer(_nested(depth, comma), KEYS)
+
+
+def test_the_nesting_limit_sits_well_above_the_template():
+    """The template nests five deep (the answer, nodes, a question, forecasts, a share)."""
+    assert R.MAX_DEPTH >= 20
+    out, repairs = R.read_answer(_nested(R.MAX_DEPTH - 1), KEYS)  # the answer itself is one level
+    assert [r["key"] for r in repairs] == ["comment"]
+    with pytest.raises(R.ResponseError, match="nests deeper than"):
+        R.read_answer(_nested(R.MAX_DEPTH), KEYS)
+    with pytest.raises(R.ResponseError, match="nests deeper than"):
+        R.read_answer(_nested(R.MAX_DEPTH, comma=True), KEYS)
+
+
 def test_keys_for_each_arm():
     assert R.keys_for("grid", "all") == (KEYS, None)
     for c, k in zip(CELLS, KEYS):
@@ -253,6 +309,60 @@ def test_no_problem_echoes_what_the_model_wrote():
     problems = exc.value.problems
     assert len(problems) >= 6 and all("MOCK news" not in p for p in problems), problems
     assert any("a string of" in p for p in problems)
+
+
+# MOCK sentinels as the answer's JSON writes them: an account number unquoted, negative, with a fraction
+# and in exponent form, a lane path as text, and a list that holds both.
+SENTINELS = (
+    "4111111111111111", "-4111111111111111", "4111111111111111.5", "4.111111111111111e15",
+    '"MOCK-SENTINEL /Users/MOCK-lane/x"', '["MOCK-SENTINEL", 4111111111111111]',
+)  # fmt: skip
+# Each field the check reports on: where it sits, and how its problem starts. Text in a text field passes.
+SENTINEL_FIELDS = {
+    "forecaster.model": ("forecaster", "model"),
+    "forecaster.notes": ("forecaster", "notes"),
+    "forecaster.prior_context": ("forecaster", "prior_context"),
+    "ercot_pause_lifted[dem_53.0] p": ("nodes", "ercot_pause_lifted", "forecasts", "dem_53.0", "p"),
+    "senate_dem_share[dem_53.0] p05": ("nodes", "senate_dem_share", "forecasts", "dem_53.0", "p05"),
+    "senate_dem_share[dem_53.0] p50": ("nodes", "senate_dem_share", "forecasts", "dem_53.0", "p50"),
+    "senate_dem_share[dem_53.0] p95": ("nodes", "senate_dem_share", "forecasts", "dem_53.0", "p95"),
+    "ercot_pause_lifted.reasoning": ("nodes", "ercot_pause_lifted", "reasoning"),
+    "ercot_pause_lifted.sources": ("nodes", "ercot_pause_lifted", "sources"),
+    "scenario.hinojosa_share": ("scenario", "hinojosa_share"),
+    "scenario.winner": ("scenario", "winner"),
+}
+TEXT_FIELDS = ("forecaster.model", "forecaster.notes", "forecaster.prior_context", "ercot_pause_lifted.reasoning")
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [(f, v) for f in SENTINEL_FIELDS for v in SENTINELS if not (f in TEXT_FIELDS and v.startswith('"'))],
+)
+def test_no_public_problem_copies_a_value_from_any_field(field, value):
+    """Problems go to the public tables: they carry fixed wording and counts, never a number or text the
+    model wrote, even a number written unquoted."""
+    key = ("dem_53.0",)
+    a = answer(key, cell=53.0)
+    *parents, leaf = SENTINEL_FIELDS[field]
+    place = a
+    for k in parents:
+        place = place[k]
+    place[leaf] = "MOCK_VALUE_MARKER"
+    text = fenced(a).replace('"MOCK_VALUE_MARKER"', value, 1)
+    with pytest.raises(R.ResponseError) as exc:
+        R.read_answer(text, key, 53.0)
+    problems = exc.value.problems
+    assert any(p.startswith(field.split(" ")[0]) for p in problems), problems
+    for p in problems:
+        for sentinel in ("4111111111111111", "4.111111111111111e15", "MOCK-SENTINEL", "MOCK-lane", "Users"):
+            assert sentinel not in p, problems
+
+
+def test_a_json_error_names_no_text_from_the_answer():
+    with pytest.raises(R.ResponseError) as exc:
+        R.read_answer('```json\n{"nodes": 4111111111111111 MOCK-SENTINEL}\n```', KEYS)
+    assert all("4111111111111111" not in p and "MOCK-SENTINEL" not in p for p in exc.value.problems)
+    assert "does not parse" in exc.value.problems[0]
 
 
 # ------------------------------------------------------------------------------ the template's keys
@@ -364,26 +474,71 @@ def test_the_winner_must_be_the_surname_or_full_name_and_nothing_else(winner, ok
     assert R.names_winner("Gov. Greg Abbott (R)", "abbott") and not R.names_winner("Abbott (D)", "abbott")
 
 
+@pytest.mark.parametrize(
+    "winner, surname, ok",
+    [
+        ("(Rep.) Gina Hinojosa", "hinojosa", False), ("(Dem.) Greg Abbott", "abbott", False),
+        ("(Rep.) Democrat Gina Hinojosa", "hinojosa", False), ("(Dem.) Republican Greg Abbott", "abbott", False),
+        ("(D-TX) Gina Hinojosa", "hinojosa", True), ("(R-TX) Greg Abbott", "abbott", True),
+        ("Democratic State Rep. Gina Hinojosa", "hinojosa", True), ("Republican Gov. Greg Abbott", "abbott", True),
+        ("(Dem.) Gina Hinojosa", "hinojosa", True), ("(Rep.) Greg Abbott", "abbott", True),
+        ("Rep. Gina Hinojosa", "hinojosa", True), ("Rep. Greg Abbott", "abbott", True),
+        ("Dem. Gina Hinojosa", "hinojosa", True), ("Dem. Greg Abbott", "abbott", False),
+        ("GOP Gov. Greg Abbott", "abbott", True), ("GOP Gina Hinojosa", "hinojosa", False),
+        ("Gina Hinojosa, Rep.", "hinojosa", False), ("Greg Abbott, Rep.", "abbott", False),
+        ("Texas Gov. Greg Abbott", "abbott", True), ("Texas Gov.-elect Gina Hinojosa", "hinojosa", True),
+        ("Gina Hinojosa (D) (R)", "hinojosa", False), ("Gina Hinojosa (Governor)", "hinojosa", False),
+        ("Gina Hinojosa ((D))", "hinojosa", False), ("Gina Hinojosa (D", "hinojosa", False),
+    ],
+)  # fmt: skip
+def test_a_party_label_in_parentheses_differs_from_the_title_rep(winner, surname, ok):
+    """Inside parentheses "Rep." marks Abbott's party; outside them it is the seat Hinojosa holds, a title
+    for both candidates. A party word may stand before the titles."""
+    assert R.names_winner(winner, surname) is ok
+
+
+# Party labels in pairs, (Hinojosa's, Abbott's). {p} takes one inside parentheses and {w} one outside them,
+# where "Rep." is a title and no label; {P} and {W} take the rival's label of the same pair.
+LABELS_IN_PARENS = (("D", "R"), ("Dem.", "Rep."), ("Dem", "Rep"), ("Democrat", "Republican"), ("Democratic", "GOP"))
+LABELS_OUTSIDE = (("D", "R"), ("Dem", "GOP"), ("Democrat", "Republican"), ("Democratic", "Republican"))
+FIRST = {"hinojosa": ("Gina",), "abbott": ("Greg", "Gregory")}
+# (form, verdict with the candidate's own party, verdict with the rival's party)
 WINNER_FORMS = (
-    "{name}", "{first} {name}", "Governor {name}", "Gov.-elect {first} {name}", "State Rep. {first} {name}",
-    "Rep. {name}", "Mr. {name}", "Ms. {name}", "Dr. {name}", "{name} ({party})", "{first} {name}, {party}",
-    "{party} {first} {name}", "{name} ({party}-TX)", "{name} ({other})", "{name} ({other}-TX)",
-    "{other} {first} {name}", "not {name}", "{name} wins", "{name}?", "{name} (1)", "{first}", "{name} {name}",
-)
+    ("{name}", True, True), ("{first} {name}", True, True), ("Governor {name}", True, True),
+    ("Gov.-elect {first} {name}", True, True), ("Governor-elect {first} {name}", True, True),
+    ("State Rep. {first} {name}", True, True), ("Rep. {name}", True, True), ("Texas Gov. {first} {name}", True, True),
+    ("Mr. {name}", True, True), ("Ms. {name}", True, True), ("Dr. {name}", True, True),
+    ("{name} ({p})", True, False), ("{first} {name} ({p}-TX)", True, False), ("({p}) {first} {name}", True, False),
+    ("({p}-TX) {first} {name}", True, False), ("{first} {name}, {w}", True, False),
+    ("{first} {name}, {w}-TX", True, False), ("{w} {first} {name}", True, False),
+    ("{w} State Rep. {first} {name}", True, False), ("State Rep. {w} {first} {name}", True, False),
+    ("{w} Gov.-elect {first} {name} ({p})", True, False), ("Gov. {first} {name} ({p})", True, False),
+    ("Rep. {first} {name} ({p})", True, False), ("({p}) Rep. {first} {name}", True, False),
+    ("({P}) {w} {first} {name}", False, False), ("{w} {first} {name} ({P})", False, False),
+    ("{first} {name}, Rep.", False, False), ("{first} {name} Rep.", False, False),
+    ("not {name}", False, False), ("{name} did not win", False, False), ("{name} ({p}) did not win", False, False),
+    ("{name} wins", False, False), ("{name}?", False, False), ("{name}'s opponent", False, False),
+    ("{name} (1)", False, False), ("{first}", False, False), ("{name} {name}", False, False),
+    ("{name}, {rival}", False, False), ("{name} ({p}), {rival} ({P})", False, False),
+)  # fmt: skip
 
 
-@pytest.mark.parametrize("form", WINNER_FORMS)
-def test_the_winner_rule_treats_both_candidates_alike(form):
-    """No wording passes for one candidate and fails for the other, with every first name and party
-    label the rule knows, so the rule cannot fail the cells one candidate wins more often. A party word
-    that is also a title ("Rep") passes before either name as the title, so it is left out before a name."""
-    verdicts = set()
+@pytest.mark.parametrize("form, own, other", WINNER_FORMS)
+def test_the_winner_rule_treats_both_candidates_alike(form, own, other):
+    """Each wording, written for either candidate with that candidate's party label or the rival's, gets
+    the same verdict for both, so the rule cannot fail the cells one candidate wins more often. Every
+    first name and every pair of labels counts; no case is left out."""
+    wrong = []
     for cand, rival in (("hinojosa", "abbott"), ("abbott", "hinojosa")):
-        for first in R.FIRST_NAMES[cand]:
-            for party in R.PARTY[cand]:
-                for other in R.PARTY[rival]:
-                    if form.startswith(("{party}", "{other}")) and {party, other} & set(R.TITLES):
-                        continue
-                    text = form.format(name=cand.title(), first=first.title(), party=party.title(), other=other.title())
-                    verdicts.add(R.names_winner(text, cand))
-    assert len(verdicts) == 1
+        side = 0 if cand == "hinojosa" else 1
+        for first in FIRST[cand]:
+            for in_parens in LABELS_IN_PARENS:
+                for outside in LABELS_OUTSIDE:
+                    for mine, expected in ((side, own), (1 - side, other)):
+                        text = form.format(
+                            name=cand.title(), first=first, rival=rival.title(), p=in_parens[mine],
+                            w=outside[mine], P=in_parens[1 - mine], W=outside[1 - mine],
+                        )  # fmt: skip
+                        if R.names_winner(text, cand) is not expected:
+                            wrong.append((cand, text, expected))
+    assert not wrong, wrong
