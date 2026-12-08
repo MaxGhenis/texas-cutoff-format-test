@@ -682,7 +682,10 @@ def test_tables_hold_each_passed_attempts_answers_and_every_attempt(registered_p
     assert {float(r["value"]) for r in rows if r["question"] == "ercot_pause_lifted"} == {40.0}
 
 
-@pytest.mark.parametrize("lane_attempts, state", [([], "withdrawn"), ([{"state": "failed"}], "lost")])
+# Fix run 8, records-b (B3 widened): a lane row shows a start by its start time (or a launch record in its folder);
+# `{"state": "failed"}` alone, which names no lane and keeps no start time, never started.
+@pytest.mark.parametrize("lane_attempts, state", [([], "withdrawn"), ([{"state": "failed", "started_at": "2026-11-20T11:00:00Z"}], "lost"),
+                                                  ([{"state": "failed"}], "withdrawn")])  # fmt: skip
 def test_a_job_that_ends_with_no_answer_is_lost_only_if_a_lane_started_it(monkeypatch, lane_attempts, state):
     info = {"job": {"state": "cancelled", "finished_at": "MOCK"}, "attempts": lane_attempts}
     monkeypatch.setattr(collect, "show", lambda job_id: info)

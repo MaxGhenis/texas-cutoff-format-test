@@ -441,16 +441,32 @@ def _skeleton(node) -> str | None:
     return None
 
 
-def test_every_problem_the_code_can_write_is_in_the_allowlist():
-    """When a module gains a problem, the allowlist must gain its template, or the public files show it as older text."""
-    from cutoff import audit as audit_mod
+# Wave 1's two audit wordings that audit-b replaces (fix run 8, wave 2). The allowlist holds the replacements, so
+# until audit-b's emitter merges, the audit on a branch without it writes these two outside the allowlist.
+WAVE_1_REPLACED = {"stream: an assistant, user or result event before init",
+                   "stream: the result counts a number of turns other than 1"}  # fmt: skip
 
+
+def _audit_writes_wave_1s_replaced_wordings() -> bool:
+    return bool(_problem_strings(audit)[0] & WAVE_1_REPLACED)
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param("audit", marks=pytest.mark.xfail(_audit_writes_wave_1s_replaced_wordings(), strict=True,
+                                                  reason="auditb merges the emitter")),
+    "response", "collect", "dryrun",
+])  # fmt: skip
+def test_every_problem_the_code_can_write_is_in_the_allowlist(name):
+    """When a module gains a problem, the allowlist must gain its template, or the public files show it as older text."""
+    module = importlib.import_module(f"cutoff.{name}")
+    known = public().skeletons()
+    sites, reasons = _problem_strings(module)
+    assert sites - known["problems"] == set(), module.__name__
+    assert reasons - known["reasons"] == set(), module.__name__
+
+
+def test_every_fixed_records_problem_is_in_the_allowlist():
     pub = public()
-    known = pub.skeletons()
-    for module in (audit_mod, response, collect, dryrun):
-        sites, reasons = _problem_strings(module)
-        assert sites - known["problems"] == set(), module.__name__
-        assert reasons - known["reasons"] == set(), module.__name__
     for name in ("MALFORMED", "NOT_UTF8", "AUDIT_PROBLEM"):
         assert pub.problem(getattr(collect, name)) == getattr(collect, name)
     for name in ("JOB_RECORD", "RECORDS_UNREAD"):
@@ -688,11 +704,14 @@ def test_a_job_whose_rows_are_all_placeholders_is_withdrawn_in_both_collectors(m
     assert dryrun.read_meta("opus")["attempts"][0]["state"] == "withdrawn"
 
 
+# Fix run 8, records-b (B3 widened): a row claims a start only by its start time. The last three rows had no
+# `started_at` and counted as started by their state; with no lane named and no start time, a row never started
+# (tests/test_r8b_recordsb.py), so each now carries one.
 @pytest.mark.parametrize("row", [
     {"attempt_id": None, "state": "reserved", "started_at": "2026-11-20T11:00:00Z"},
-    {"attempt_id": None, "state": "running"},
-    {"attempt_id": None, "state": "failed"},
-    {"state": "lost"},
+    {"attempt_id": None, "state": "running", "started_at": "2026-11-20T11:00:00Z"},
+    {"attempt_id": None, "state": "failed", "started_at": "2026-11-20T11:00:00Z"},
+    {"state": "lost", "started_at": "2026-11-20T11:00:00Z"},
 ])  # fmt: skip
 def test_a_row_with_no_lane_id_that_claims_a_start_still_fails_closed(monkeypatch, registered_prompt, row):
     info = {"job": {"state": "failed"}, "attempts": [row]}

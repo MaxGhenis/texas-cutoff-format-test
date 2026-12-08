@@ -248,7 +248,9 @@ def test_an_earlier_restores_marker_never_vouches_for_a_later_one(monkeypatch, r
     assert calls == [JOB] * 2 and not verified()
 
 
-def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch, registered_prompt):
+def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_withdrawn(monkeypatch, registered_prompt):
+    """Fix run 8, records-b (B3 widened): the lane has no start time and its folder no launch record, so it never
+    started and the job is `withdrawn`; this test made it `lost` before."""
     setup_archive([(f"{JOB}/a1", "failed")], tree={"a1": None})  # the lane failed before it launched: an empty folder
 
     def restore(folder, n, kw):
@@ -259,7 +261,7 @@ def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch
     meta = new_meta(registered_prompt)
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
     shutil.rmtree(paths.JOBS / JOB)
-    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "lost"
+    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "withdrawn"
     assert calls == [JOB] * 2
 
 
@@ -648,7 +650,9 @@ def test_a_lane_with_no_launch_record_still_counts_for_nothing(lanes, monkeypatc
 
 def test_the_unreadable_shape_can_never_equal_a_launch_shape():
     assert collect.UNREADABLE == "unreadable" and not re.fullmatch(r"[0-9a-f]{64}", collect.UNREADABLE)
-    info = {"attempts": [{"state": "failed", "attempt_id": "../x/a1"}, "MOCK", {"state": "failed"}]}
+    # fix run 8, records-b (B3 widened): the row with no lane id claims a start by its start time; without one it
+    # never started and adds nothing (tests/test_r8b_recordsb.py)
+    info = {"attempts": [{"state": "failed", "attempt_id": "../x/a1"}, "MOCK", {"state": "failed", "started_at": "2026-11-20T11:00:00Z"}]}
     assert collect.lane_launches(info, paths.PRIVATE / "MOCK-lanes", JOB) == [collect.UNREADABLE] * 3
     for lanes_ in ("MOCK", {"a1": {}}, 7):  # lane rows of the wrong type show no launch at all: another shape
         assert collect.lane_launches({"attempts": lanes_}, paths.PRIVATE / "MOCK-lanes", JOB) == [collect.UNREADABLE]
@@ -678,7 +682,9 @@ def test_a_lane_with_no_answer_whose_row_names_no_lane_counts_as_another_shape(m
     kept = setup_archive([])  # only for the whole lane's files
     other = paths.JOBS / "20261114-000000-other" / "a1"
     copy_lane(kept, other)  # another job's lane, which an id could climb into
-    rows = [{"state": "failed"} if aid is None else {"state": "failed", "attempt_id": aid}]
+    # fix run 8, records-b (B3 widened): a row with no lane id claims a start by its start time; with neither, it
+    # never started (tests/test_r8b_recordsb.py)
+    rows = [{"state": "failed", "started_at": "2026-11-20T11:00:00Z"} if aid is None else {"state": "failed", "attempt_id": aid}]
     if answered:
         copy_lane(kept, paths.JOBS / JOB / "a2")
         rows.append({"state": "succeeded", "attempt_id": f"{JOB}/a2"})

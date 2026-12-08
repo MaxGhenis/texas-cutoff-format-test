@@ -496,8 +496,9 @@ def flagged_texts() -> dict[str, str]:
 
 def _job(info, job_id) -> tuple[dict | None, list[dict]] | None:
     """Subfleet's job row and lane attempt rows from `show`, read by the validator a context's collection uses
-    (`collect.job_row`, `collect.lane_rows`): None when either has the wrong form, so no path is built from
-    another job's name; a job of None when the record names no job state, which holds the dry run."""
+    (`collect.job_row`, `collect.lane_rows`), before anything asks whether the job finished: None when either has
+    the wrong form, so no path is built from another job's name; a job of None when the record names no job
+    state, which holds the dry run."""
     from .collect import job_row, lane_rows
 
     job = job_row(info)
@@ -535,7 +536,7 @@ def collect(family: str, show) -> bool:
     """Bring the family's submitted dry run, and any in review, up to date. Returns whether anything
     changed. A record that Subfleet or the provider wrote in a form the judge cannot read fails its dry
     run with a fixed problem, so it never stops the tick."""
-    from .collect import FINISHED, HOLD_NO_STATE, _named, placeholder
+    from .collect import FINISHED, HOLD_NO_STATE, _named, never_started
 
     meta = read_meta(family)
     changed = False
@@ -565,7 +566,7 @@ def collect(family: str, show) -> bool:
         att.setdefault("first_seen_finished", store.now())  # written once
         changed = True
         if not any(a.get("state") == "succeeded" for a in lanes):
-            att["state"] = "lost" if any(not placeholder(a) for a in lanes) else "withdrawn"
+            att["state"] = "lost" if any(not never_started(a, att["job_id"]) for a in lanes) else "withdrawn"
             continue
         try:
             _gather(family, att, lanes, stale)
