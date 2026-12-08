@@ -14,7 +14,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_bookkeeping import GRID, registered_prompt  # noqa: F401  (a fixture)
+from test_bookkeeping import GRID, archive_manifest, lane_tree, registered_prompt  # noqa: F401  (a fixture)
 from test_r3_collect import DEEP, JOB, JUDGED, copy_lane, fake, new_meta, ok, setup_archive, stopped, tick, verified
 
 from cutoff import analysis, audit, cli, collect, dispatch, dryrun, paths, store
@@ -155,11 +155,16 @@ def test_a_forgotten_dry_run_holds_with_a_line(monkeypatch, capsys):
 # ------------------------------------------------ C3. every lane folder the rows name must be back
 
 
-def two_lanes():
-    """Lane a1 launched in another shape and gave no answer; lane a2 answered."""
+def two_lanes(a1="drifted"):
+    """Lane a1 launched in another shape and gave no answer; lane a2 answered. The archive's manifest lists a1 as it
+    was archived: with the drifted launch record (`drifted`), with the answering lane's files (`plain`), or as an
+    empty folder, a lane that failed before it launched (`empty`)."""
     kept = setup_archive([(f"{JOB}/a1", "failed"), (f"{JOB}/a2", "succeeded")])
     drifted = json.loads((kept / "launch.json").read_text())
     drifted["env_remove"] = ["MOCK_NEW_VARIABLE"]
+    lane = {"drifted": lambda: lane_tree(kept, "a1", launch=json.dumps(drifted).encode()),
+            "plain": lambda: lane_tree(kept, "a1"), "empty": lambda: {"a1": None}}[a1]()  # fmt: skip
+    archive_manifest(JOB, {**lane, **lane_tree(kept, "a2")})
     return kept, drifted
 
 
@@ -198,8 +203,10 @@ def test_a_restore_by_hand_without_a_named_lanes_folder_holds(monkeypatch, regis
 
 
 def test_a_named_lane_folder_back_without_a_launch_record_still_counts(monkeypatch, registered_prompt):
-    """The rows cannot tell a lane that failed before it launched from one that launched, so its folder decides."""
+    """The rows cannot tell a lane that failed before it launched from one that launched; the archive's manifest
+    shows its folder held no launch record."""
     kept = setup_archive([(f"{JOB}/a1", "failed"), (f"{JOB}/a2", "succeeded")])
+    archive_manifest(JOB, {"a1": None, **lane_tree(kept, "a2")})
     (paths.JOBS / JOB / "a1").mkdir(parents=True)
     copy_lane(kept, paths.JOBS / JOB / "a2")
     fake(monkeypatch, lambda folder, n, kw: pytest.fail("the folder is there"))
@@ -265,7 +272,7 @@ def test_a_verified_restore_whose_file_changes_is_never_restored_again(monkeypat
 
 
 def test_a_verified_restore_whose_lane_folder_goes_holds(monkeypatch, registered_prompt, capsys):
-    kept, drifted = two_lanes()
+    kept, drifted = two_lanes("plain")
     calls = restore_rc0_over_a_folder(monkeypatch, kept, lanes=("a1", "a2"))
     assert collect.show(JOB) is not None and verified()
     shutil.rmtree(paths.JOBS / JOB / "a1")
@@ -277,7 +284,7 @@ def test_a_verified_restore_whose_lane_folder_goes_holds(monkeypatch, registered
 def test_a_verified_marker_counts_only_while_the_files_equal_it(monkeypatch, registered_prompt, capsys):
     """Lane a1's folder came back with no launch record, as for a lane that failed before it launched. A launch record
     that appears there later is a file the marker never verified."""
-    kept, drifted = two_lanes()
+    kept, drifted = two_lanes("empty")
 
     def restore(folder, n, kw):
         (folder / "a1").mkdir(parents=True)

@@ -16,7 +16,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_bookkeeping import GRID, ROWS, attempt_folder, mock_prompt, registered_prompt  # noqa: F401  (a fixture)
+from test_bookkeeping import GRID, ROWS, archive_manifest, attempt_folder, lane_tree, mock_prompt, registered_prompt  # noqa: F401  (a fixture)
 from test_dryrun import dispatch_one, lanes, pass_dry_run, write_attempt  # noqa: F401  (lanes: a fixture)
 from test_dryrun import lane_folder as write_lane
 from test_response import answer, fenced
@@ -34,8 +34,10 @@ LATER = next(r for r in ROWS if r["family"] == "opus" and r["arm"] == "grid" and
 # ----------------------------------------------------------------------------------------------- helpers
 
 
-def setup_archive(lanes_, job=JOB):
-    """Archive rows for `job` with the lanes [(attempt_id, state)], and a complete answering lane's files kept aside."""
+def setup_archive(lanes_, job=JOB, tree=None):
+    """Archive rows for `job` with the lanes [(attempt_id, state)], and a complete answering lane's files kept aside.
+    The archive's manifest lists `tree` (`archive_manifest`), by default every kept file in each lane folder the rows
+    name."""
     rows = {"jobs": [{"job_id": job, "state": "succeeded", "finished_at": "2026-11-14T20:03:34Z"}],
             "attempts": [{"job_id": job, "attempt_id": aid, "state": st, "lane_id": "MOCK"} for aid, st in lanes_]}  # fmt: skip
     (paths.JOBS.parent / "archive" / job).mkdir(parents=True)
@@ -44,6 +46,8 @@ def setup_archive(lanes_, job=JOB):
     if not kept.exists():
         shutil.copytree(attempt_folder(fenced(answer())), kept)
         shutil.rmtree(store.contexts_dir() / GRID["context"])
+    named = [aid.rpartition("/")[2] for aid, _ in lanes_ if collect.lane_folder(job, aid) is not None]
+    archive_manifest(job, lane_tree(kept, *named) if tree is None else tree)
     return kept
 
 
@@ -245,7 +249,7 @@ def test_an_earlier_restores_marker_never_vouches_for_a_later_one(monkeypatch, r
 
 
 def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch, registered_prompt):
-    setup_archive([(f"{JOB}/a1", "failed")])
+    setup_archive([(f"{JOB}/a1", "failed")], tree={"a1": None})  # the lane failed before it launched: an empty folder
 
     def restore(folder, n, kw):
         (folder / "a1").mkdir(parents=True)
@@ -341,6 +345,7 @@ def test_a_restore_that_stops_between_two_lanes_holds_and_then_counts_both(monke
     kept = setup_archive([(f"{JOB}/a1", "failed"), (f"{JOB}/a2", "succeeded")])
     drifted = json.loads((kept / "launch.json").read_text())
     drifted["argv"] = [*drifted["argv"], "--MOCK-other-flag"]
+    archive_manifest(JOB, {**lane_tree(kept, "a1", launch=json.dumps(drifted).encode()), **lane_tree(kept, "a2")})
 
     def restore(folder, n, kw):
         copy_lane(kept, folder / "a2")
@@ -427,6 +432,7 @@ def test_a_restore_by_hand_with_an_empty_file_or_json_of_another_type_holds(monk
 def test_a_lane_that_kept_its_stream_as_stdout_counts(monkeypatch, registered_prompt):
     """Subfleet keeps a Codex lane's events in `stdout`; collect reads that file when there is no `stream.jsonl`."""
     kept = setup_archive([(f"{JOB}/a1", "succeeded")])
+    archive_manifest(JOB, {k.replace("stream.jsonl", "stdout"): v for k, v in lane_tree(kept, "a1").items()})
     copy_lane(kept, paths.JOBS / JOB / "a1")
     (paths.JOBS / JOB / "a1" / "stream.jsonl").rename(paths.JOBS / JOB / "a1" / "stdout")
     calls = fake(monkeypatch, lambda folder, n, kw: pytest.fail("the folder is there"))
@@ -459,6 +465,7 @@ def test_a_verified_marker_with_no_record_of_its_files_holds(monkeypatch, regist
 
 def test_the_marker_records_each_verified_file_and_a_later_check_reads_them_again(monkeypatch, registered_prompt):
     kept = setup_archive([(f"{JOB}/a1", "failed"), (f"{JOB}/a2", "succeeded")])
+    archive_manifest(JOB, {"a1/launch.json": (kept / "launch.json").read_bytes(), **lane_tree(kept, "a2")})
 
     def restore(folder, n, kw):
         copy_lane(kept, folder / "a1", skip=("finalization.json", "prompt.sent.md", "stream.jsonl"))
@@ -679,7 +686,10 @@ def test_a_lane_with_no_answer_whose_row_names_no_lane_counts_as_another_shape(m
     meta = new_meta(registered_prompt)
     assert tick(meta) == [True]
     att = meta["attempts"][0]
-    assert att["state"] == ("passed" if answered else "lost"), att.get("problems")
+    if aid == 7:  # fix run 8 (B4): a lane id that is neither text nor null is a malformed row
+        assert att["state"] == "failed" and att["problems"] == [collect.MALFORMED]
+    else:
+        assert att["state"] == ("passed" if answered else "lost"), att.get("problems")
     own = audit.launch_shape(json.loads((kept / "launch.json").read_text()))
     assert att["lane_launch_shapes"] == ([collect.UNREADABLE, own] if answered else [collect.UNREADABLE])
     assert not list((store.contexts_dir() / GRID["context"]).rglob("launch.lane1.json"))  # nothing copied for that lane

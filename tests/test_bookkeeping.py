@@ -709,6 +709,35 @@ def test_the_replicate_rule_waits_for_every_first_batch_reading(monkeypatch, cap
 # ------------------------------------------------------------------------------ archived Subfleet jobs
 
 
+def archive_manifest(job_id: str, tree: dict, original=None, **change) -> dict:
+    """MOCK: the manifest Subfleet's retention keeps beside an archived job's rows (`<state>/archive/<job id>/
+    manifest.json`), with the job's folder as it archived it. `tree` maps each path under the job's folder to its
+    bytes, or to None for a folder; each file's folders are listed too. `change` replaces top-level fields."""
+    entries = {"": {"p": "", "sig": {"t": "d"}}}
+    for p, data in tree.items():
+        parts = p.split("/")
+        for i in range(1, len(parts)):
+            entries.setdefault("/".join(parts[:i]), {"p": "/".join(parts[:i]), "sig": {"t": "d"}})
+        if data is None:
+            entries[p] = {"p": p, "sig": {"t": "d"}}
+        else:
+            entries[p] = {"p": p, "sig": {"t": "f"}, "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+                          "store": "MOCK"}  # fmt: skip
+    manifest = {"schema": 1, "job_id": job_id, "trees": {"job": {
+        "original": str(paths.JOBS / job_id) if original is None else original, "entries": list(entries.values())}},
+        **change}  # fmt: skip
+    folder = paths.JOBS.parent / "archive" / job_id
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    return manifest
+
+
+def lane_tree(kept, *lanes: str, launch: bytes | None = None) -> dict:
+    """A job tree whose lane folders each hold every file in `kept` (with `launch` as launch.json, when given)."""
+    return {f"{lane}/{f.name}": (launch if launch is not None and f.name == "launch.json" else f.read_bytes())
+            for lane in lanes for f in sorted(kept.iterdir())}  # fmt: skip
+
+
 def test_a_job_that_retention_archived_is_restored_and_read_from_its_rows(monkeypatch):
     job_id = "20261114-123739-tcf-MOCK-a1"
     archive = paths.JOBS.parent / "archive" / job_id
@@ -717,6 +746,8 @@ def test_a_job_that_retention_archived_is_restored_and_read_from_its_rows(monkey
             "attempts": [{"job_id": job_id, "attempt_id": f"{job_id}/a1", "state": "succeeded", "lane_id": "MOCK"},
                          {"job_id": "20261114-000000-other", "attempt_id": "other/a1", "state": "failed"}]}  # fmt: skip
     (archive / "rows.json").write_text(json.dumps({"job_id": job_id, "rows": rows, "schema": 1}))
+    archive_manifest(job_id, {f"a1/{name}": data for name, data in (
+        ("launch.json", b"{}"), ("finalization.json", b"{}"), ("prompt.sent.md", b"MOCK\n"), ("stream.jsonl", b"{}\n"))})
     calls = []
 
     def fake_run(cmd, **kwargs):
@@ -726,7 +757,7 @@ def test_a_job_that_retention_archived_is_restored_and_read_from_its_rows(monkey
         assert cmd == ["subfleet", "retention", "restore", job_id]
         (paths.JOBS / job_id / "a1").mkdir(parents=True)
         for name, text in (("launch.json", "{}"), ("finalization.json", "{}"), ("prompt.sent.md", "MOCK\n"), ("stream.jsonl", "{}\n")):
-            (paths.JOBS / job_id / "a1" / name).write_text(text)  # a restore counts once every file collect reads is back
+            (paths.JOBS / job_id / "a1" / name).write_text(text)  # a restore counts once all the manifest lists is back
         return SimpleNamespace(returncode=0, stdout="{}", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -763,6 +794,8 @@ def test_a_restore_that_stops_partway_leaves_the_attempt_to_collect_later(monkey
     kept = paths.PRIVATE / "MOCK-archived-attempt"
     shutil.copytree(attempt_folder(fenced(answer())), kept)  # the attempt's files, as the archive holds them
     shutil.rmtree(store.contexts_dir() / GRID["context"])
+    for jid in (job_id, "20261114-123739-tcf-MOCK-a2"):
+        archive_manifest(jid, lane_tree(kept, "a1"))
     restores = []
 
     def fake_run(cmd, **kwargs):

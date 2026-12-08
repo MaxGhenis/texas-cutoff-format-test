@@ -487,7 +487,10 @@ def test_a_passed_dry_run_stops_counting_once_a_later_context_launches_otherwise
     dryrun.write_public()
     public = json.loads((paths.OUTPUTS / "dryrun.json").read_text())[fam]["attempts"]
     assert [a["contexts_launched_otherwise"] for a in public] == [1, 1]  # each counts only while it counted
-    assert [a["launch_shape"] for a in public] == [own, "MOCK-new"]
+    from cutoff import public as allowlist
+
+    # "MOCK-new" is no SHA-256, so the public record shows it as text in an older form (fix run 8, B1).
+    assert [a["launch_shape"] for a in public] == [own, allowlist.OLDER]
 
 
 def context_attempt(fam: str, sent: str, launch_shape: str, which: int = 0) -> str:

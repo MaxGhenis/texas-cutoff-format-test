@@ -514,6 +514,9 @@ def _cleared_then_policy_edit(fam, monkeypatch, c1_finished, changed=True):
     lane_folder(fam, paths.JOBS / att["job_id"] / "a1", launch_changed=changed)
     info = done(att["job_id"], c1_finished)
     monkeypatch.setattr(collect, "show", lambda job_id: info if job_id == att["job_id"] else None)
+    # Collection first sees c1 finished after a2 went out (fix run 8, B5: with no end time from Subfleet, that time
+    # decides). The store's clock still read the time c1 was sent, so it moves on here.
+    monkeypatch.setattr(store, "now", lambda: "2026-11-20T11:45:00Z")
     collect.main()
     return row
 

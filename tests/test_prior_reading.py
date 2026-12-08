@@ -15,7 +15,7 @@ from test_bookkeeping import GRID, attempt_folder, registered_prompt  # noqa: F4
 from test_dryrun import write_attempt
 from test_response import answer, fenced
 
-from cutoff import audit, cli, collect, design, dryrun, paths, store
+from cutoff import audit, cli, collect, design, dryrun, paths, public, store
 
 READER = f"{audit.CLAUDE_MODEL}, Subfleet job 20261207-120000-tcf-reader"
 # A dry run's text that bears on the study but not on the dry run's rubric (arithmetic or a word to write).
@@ -103,11 +103,14 @@ def test_a_decision_filed_before_keys_named_their_rubric_holds_only_for_the_dry_
     assert dryrun.reread(dry) and dry["state"] == "passed"
     study = {"attempt": 1, "state": "review", "prior_key": legacy}
     assert not collect.rejudge(GRID, {}, study) and study["state"] == "review"
-    # A new filing keeps the old row as it stands.
+    # A new filing keeps the old row's key and decision. Its reason and reader, in no form the package writes today,
+    # stay in the private store (fix run 8, B1).
     new = dry_run_in_review("MOCK: another text")
     assert collect.decide(new["prior_key"][:12], "clean", "MOCK: nothing about arithmetic", READER, code="unrelated") == 0
     rows = public_rows()
-    assert [r["key"] for r in rows] == [legacy, new["prior_key"]] and rows[0]["reason"] == "MOCK reason"
+    assert [(r["key"], r["decision"]) for r in rows] == [(legacy, "clean"), (new["prior_key"], "clean")]
+    assert rows[0]["reason"] == rows[0]["reader"] == public.OLDER and rows[0]["read_at"] == "2026-11-20T00:00:00Z"
+    assert collect.prior_decisions("dryrun") == {legacy: "clean", new["prior_key"]: "clean"}
 
 
 # ----------------------------------------------------------------------------------------- the public reason

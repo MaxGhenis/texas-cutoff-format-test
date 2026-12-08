@@ -33,15 +33,29 @@ for it, `holding <job id>: ...`, that quotes nothing from Subfleet (`show`): whe
 something that does not read as JSON, cannot start, cannot take the id or times out (`HOLD_UNREAD`), and
 when Subfleet neither shows the job nor keeps rows for it in its archive (`HOLD_UNKNOWN`).
 
-A job that Subfleet's retention archived counts as restored only when every file collect reads from it
-is back and whole, and every lane folder its rows name is back (`restored`); the restore's exit code proves
-nothing. A lane row gives only the lane's state, so the rows cannot tell a lane that launched and gave no
-answer from one that never launched; only the lane's folder can show a launch record. Once this package's
-marker (`_mark`) says its restore stopped or verified the files and anything stands at the job's path
-under Subfleet's jobs, collect never restores the job again: a verified job counts only while its files
-are the ones the marker lists, each with the SHA-256 it records, and otherwise the attempt holds until a
-person clears the folder (`HOLD_CHANGED`, `HOLD_STOPPED`). A marker that cannot be read or written holds
-the job too (`HOLD_MARKER`), so a marker never stops a tick.
+A show record that names no job state (no job row, or a row with no state) holds its attempt with one fixed
+line a tick (`HOLD_NO_STATE`). One validator reads the job and lane rows for both collectors (`job_row`,
+`lane_rows`): the job's state is text, and each lane row is an object whose state is one of Subfleet's ten
+lane states and whose id is text or null. A lane row with no id, no start time and a state before a start
+(`placeholder`) stands for a lane that never started: it adds no launch shape, and a job whose rows are all
+placeholders is `withdrawn`. Collection records when it first saw each job finished (`first_seen_finished`).
+
+A job that Subfleet's retention archived counts as restored only against the manifest Subfleet's archive keeps
+beside its rows (`_manifest`): every file and folder of the job's tree in that manifest must be back, each file
+with the size and SHA-256 the manifest records, and no record that collect reads may stand where the manifest
+has none (`restored`). The restore's exit code proves nothing. A lane folder the rows name and the manifest
+lacks held nothing when the job was archived, so that lane never launched. A manifest that is missing or does
+not read holds the job before any restore (`HOLD_MANIFEST`). Once this package's marker (`_mark`) says its
+restore stopped or verified the files and anything stands at the job's path under Subfleet's jobs, collect
+never restores the job again: a verified job counts only while its files are the ones the marker lists, each
+with the SHA-256 it records, and otherwise the attempt holds until a person clears the folder
+(`HOLD_CHANGED`, `HOLD_STOPPED`). A marker that cannot be read or written holds the job too (`HOLD_MARKER`),
+so a marker never stops a tick.
+
+No JSON record collect reads, nor the dry run's judge, may hold NaN, Infinity or -Infinity, or a number too
+large for a float, at any depth (`loads`). Each judge looks for the sandbox's code word in the stream and the
+answer as written, and again once their JSON escapes are decoded, at any depth (`carries_canary`). The public
+tables and the public reading file take only what `public` allows.
 """
 
 from __future__ import annotations
@@ -50,13 +64,15 @@ import csv
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 from pathlib import Path
 
-from . import audit, build, dispatch, paths, store
+from . import audit, build, dispatch, paths, public, store
 from .jump import QUANTITY, QUESTIONS, answer_value
 from .response import QUANTILE_KEYS, ResponseError, keys_for, read_answer
 
@@ -133,6 +149,18 @@ HOLD_CHANGED = ("holding {}: its files differ from those a restore verified; its
                 "finishes (clear the job's folder under Subfleet's jobs)")  # fmt: skip
 HOLD_MARKER = ("holding {}: the private store's restore marker for the job cannot be read or written; its attempt "
                "waits until a person repairs the private store's restored/ folder")  # fmt: skip
+HOLD_MANIFEST = ("holding {}: Subfleet's archive keeps no manifest of the job that collect can read; its attempt waits "
+                 "until the archive's manifest reads")  # fmt: skip
+HOLD_NO_STATE = "holding {}: Subfleet's record of the job names no job state; its attempt waits for the next tick"
+# The fixed lines for a passed attempt whose private answer record does not read: its rows stay out of the answer
+# table, so the two tables disagree and the analysis stays interim; and its text stays off the reading sheet.
+ANSWER_UNREAD = "{} a{}: its private answer record does not read; its rows stay out of outputs/answers.csv"
+TEXT_UNREAD = "{} a{}: its private answer record does not read; its prior_context text stays off the reading sheet"
+# Subfleet's lane attempt states (its `attempts` table), and the states of a row that stands for a lane not yet
+# started (`placeholder`).
+LANE_STATES = frozenset({"reserved", "starting", "running", "finalizing", "succeeded", "failed", "interrupted", "lost",
+                         "cancelled", "quarantined"})  # fmt: skip
+PLACEHOLDER_STATES = ("queued", "reserved")
 # What `cutoff flags` sets before each line of a text, so no text can pass for a heading or a key line.
 TEXT_PREFIX = "    > "
 # Every control character but the tab, and the two Unicode separators: each could start a line or move the cursor.
@@ -160,20 +188,57 @@ def lane_folder(job_id, attempt_id) -> Path | None:
     return paths.JOBS / job_id / lane
 
 
+def _not_json(name: str):
+    raise ValueError("not JSON")  # NaN, Infinity or -Infinity; the message names nothing from the record
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("not JSON")  # a number too large for a float, such as 1e999, reads as Infinity
+    return value
+
+
+def loads(text):
+    """JSON as RFC 8259 defines it: NaN, Infinity and -Infinity, and a number too large for a float, raise
+    ValueError at any depth, as does anything else that does not parse."""
+    return json.loads(text, parse_constant=_not_json, parse_float=_finite)
+
+
 def _object(data: bytes) -> dict | None:
     """The JSON object `data` holds, or None when it holds no whole one: cut short, not UTF-8, nested deeper than
-    the parser goes, or another JSON type."""
+    the parser goes, holding NaN or Infinity (`loads`), or another JSON type."""
     try:
-        obj = json.loads(data.decode())
+        obj = loads(data.decode())
     except (ValueError, RecursionError):
         return None
     return obj if isinstance(obj, dict) else None
 
 
-def _whole_stream(data: bytes) -> bool:
-    """Whether an event stream ends with a whole JSON event, as one cut short within an event does not."""
-    lines = [ln for ln in data.split(b"\n") if ln.strip()]
-    return bool(lines) and _object(lines[-1]) is not None
+# One JSON escape: a \uXXXX code unit, or a backslash before one of the eight characters JSON escapes that way.
+_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+_ESCAPED = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_NESTING = 16  # a JSON text quoted in a string, inside another, and so on: far deeper than any stream nests
+
+
+def _unescape(text: str) -> str:
+    """`text` with each JSON escape written out as the character it stands for, read left to right, so an escaped
+    backslash stays one backslash. Every JSON string in the text, a key or a value, reads as JSON decodes it,
+    whether or not its line reads as JSON and wherever its quotes fall."""
+    return _ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else _ESCAPED.get(m[2], m[2]), text)
+
+
+def carries_canary(text: str, word: str = build.CANARY_WORD) -> bool:
+    """Whether `text` carries the sandbox's code word (`audit.has_canary`) as written, or once its JSON escapes are
+    decoded (`_unescape`), again and again for a JSON text quoted inside a string. Each pass reads the text once."""
+    for _ in range(_NESTING):
+        if audit.has_canary(text, word):
+            return True
+        decoded = _unescape(text)
+        if decoded == text:
+            return False
+        text = decoded
+    return audit.has_canary(text, word)
 
 
 def _stream(lane: Path) -> Path:
@@ -213,7 +278,7 @@ def show(job_id: str):
     if proc.returncode != 0:
         return archived(job_id)
     try:
-        info = json.loads(proc.stdout)
+        info = loads(proc.stdout)
     except (ValueError, RecursionError):
         print(HOLD_UNREAD.format(_named(job_id)))
         return None
@@ -224,7 +289,8 @@ def archived(job_id: str) -> dict | None:
     """A finished job that Subfleet's retention moved to its archive, which `subfleet runs show` no
     longer knows: put its files back with `subfleet retention restore`, then read the job and attempt
     rows the archive keeps, in the shape `runs show` gives. None, with one fixed holding line, when there is
-    no such archive or no rows in it that read (`HOLD_UNKNOWN`), or the files are not back whole (`restored`),
+    no such archive or no rows in it that read (`HOLD_UNKNOWN`), no manifest beside them that reads
+    (`HOLD_MANIFEST`, before any restore), or the files are not back whole (`restored`),
     so the attempt stays submitted and the next collection tries again. A row of another JSON type stays
     among the rows, so `collect_attempt` fails its attempt as it does for one `runs show` gives.
 
@@ -237,13 +303,17 @@ def archived(job_id: str) -> dict | None:
         return None
     rows_path = paths.JOBS.parent / "archive" / job_id / "rows.json"
     try:
-        rows = json.loads(rows_path.read_text())["rows"]
+        rows = loads(rows_path.read_text())["rows"]
         jobs = [r for r in rows["jobs"] if not isinstance(r, dict) or r.get("job_id") == job_id]
         attempts = [a for a in rows["attempts"] if not isinstance(a, dict) or a.get("job_id") == job_id]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         print(HOLD_UNKNOWN.format(job_id))
         return None
-    if restored(job_id, attempts):
+    entries = _manifest(job_id)
+    if entries is None:  # nothing shows what the job held, so no restore can be checked: none starts
+        print(HOLD_MANIFEST.format(job_id))
+        return None
+    if restored(job_id, attempts, entries):
         return {"job": jobs[0] if jobs else {}, "attempts": attempts}
     folder = paths.JOBS / job_id
     mark = _marked(job_id)
@@ -260,8 +330,8 @@ def archived(job_id: str) -> dict | None:
         proc = subprocess.run(["subfleet", "retention", "restore", job_id], capture_output=True, text=True, timeout=120)
     except (subprocess.TimeoutExpired, OSError, ValueError):
         proc = None
-    # The exit code alone proves nothing: every file collect reads must be back and whole.
-    files = _whole(job_id, attempts) if proc is not None and proc.returncode == 0 and folder.is_dir() else None
+    # The exit code alone proves nothing: everything the manifest lists must be back and whole.
+    files = _complete(job_id, attempts, entries) if proc is not None and proc.returncode == 0 and folder.is_dir() else None
     if files is None:
         # Subfleet's restore copies file by file and never writes over a folder, so the folder a restore
         # leaves when it stops, or when it exits 0 with a file or lane folder missing or cut short, waits for a person.
@@ -276,7 +346,7 @@ def archived(job_id: str) -> dict | None:
 def _mark(job_id: str, **record) -> bool:
     """Record where this package's own restore of an archived job stands, in PRIVATE/restored/<job id>:
     `restoring` from the moment it starts, then `stopped` with the folder it left (`_identity`) or
-    `verified` with the SHA-256 of each file it found whole (`_whole`). False when the marker cannot be
+    `verified` with the SHA-256 of each file it found whole (`_listed`). False when the marker cannot be
     written (a folder in its place, no permission), and `archived` then holds the job."""
     try:
         store.write_atomic(paths.PRIVATE / "restored" / job_id, json.dumps({**record, "at": store.now()}) + "\n")
@@ -290,7 +360,7 @@ def _marked(job_id: str) -> dict | None:
     marker an earlier version wrote (a bare time), which names no file. None when the marker is there but
     cannot be read (a folder in its place, no permission), which holds the job."""
     try:
-        mark = json.loads((paths.PRIVATE / "restored" / job_id).read_text())
+        mark = loads((paths.PRIVATE / "restored" / job_id).read_text())
     except FileNotFoundError:
         return {}
     except OSError:
@@ -309,47 +379,128 @@ def _identity(folder: Path) -> list[int] | None:
     return [st.st_dev, st.st_ino]
 
 
-def _whole(job_id: str, attempts: list) -> dict[str, str] | None:
-    """The SHA-256 of each file collect reads from an archived job, by its path in the job's folder, when every one
-    is there and whole; None when any is missing or cut short. Every lane folder the rows name must be back: a
-    lane row gives only the lane's state, and a lane that did not answer may have failed before it launched or
-    after, so the rows cannot tell a lane that launched from one that never did, and only its folder can show
-    its launch record. For each lane that answered: its launch and finalization records (each a JSON object),
-    its prompt as sent (not empty) and its event stream (`_whole_stream`). For each other lane that launched, as
-    its launch record shows: that record. A row that names no lane of this job (`lane_folder`) builds no path;
-    `collect_attempt` deals with it."""
+def _jobs_folder(original, job_id: str) -> bool:
+    """Whether a manifest's `original` names this job's folder under Subfleet's jobs: that path as written, or
+    another spelling of it (a case or Unicode-normalization alias, or a symlinked ancestor) whose parent is the
+    same folder as Subfleet's jobs."""
+    if not isinstance(original, str) or "\0" in original:
+        return False
+    path = Path(original)
+    if not path.is_absolute() or path.name != job_id:
+        return False
+    if original == str(paths.JOBS / job_id):
+        return True
+    try:
+        here, jobs = os.stat(path.parent), os.stat(paths.JOBS)
+    except (OSError, ValueError):
+        return False
+    return (here.st_dev, here.st_ino) == (jobs.st_dev, jobs.st_ino)
+
+
+def _entry(entry) -> bool:
+    """Whether a manifest entry reads: an object with a relative path (`p`, "" for the job's folder) that never
+    climbs out of the job's folder, and a signature (`sig`) whose type (`t`) is text; a file that retention kept,
+    as every one not marked regenerable, with its size and SHA-256."""
+    if not (isinstance(entry, dict) and isinstance(entry.get("p"), str) and isinstance(entry.get("sig"), dict)):
+        return False
+    path, kind = entry["p"], entry["sig"].get("t")
+    if not isinstance(kind, str) or "\0" in path:
+        return False
+    if path and (path.startswith("/") or any(part in ("", ".", "..") for part in path.split("/"))):
+        return False
+    if kind == "f" and not entry.get("regen"):
+        size, sha = entry.get("size"), entry.get("sha256")
+        return type(size) is int and size >= 0 and isinstance(sha, str) and bool(public.HEX64.fullmatch(sha))
+    return True
+
+
+def _manifest(job_id: str) -> list[dict] | None:
+    """The entries of the job's tree in the manifest Subfleet's archive keeps beside the job's rows
+    (`<state>/archive/<job id>/manifest.json`): a JSON object of schema 1, naming this job, whose `job` tree's
+    `original` is the job's folder under Subfleet's jobs (`_jobs_folder`), with a list of entries that each read
+    (`_entry`) and one for that folder. None when the manifest is missing or anything in it does not read."""
+    try:
+        manifest = loads((paths.JOBS.parent / "archive" / job_id / "manifest.json").read_bytes().decode())
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1:
+        return None
+    trees = manifest.get("trees")
+    tree = trees.get("job") if isinstance(trees, dict) else None
+    if manifest.get("job_id") != job_id or not isinstance(tree, dict) or not _jobs_folder(tree.get("original"), job_id):
+        return None
+    entries = tree.get("entries")
+    if not isinstance(entries, list) or not all(_entry(e) for e in entries):
+        return None
+    if not any(e["p"] == "" and e["sig"]["t"] == "d" for e in entries):
+        return None
+    return entries
+
+
+def _complete(job_id: str, attempts: list, entries: list[dict]) -> dict[str, str] | None:
+    """When an archived job is back as its manifest lists it, the files `_listed` names with their SHA-256; None
+    otherwise. Every entry of the job's tree that retention kept must be back at its path in the job's folder:
+    a folder as a folder, a link as a link, and a file as a regular file of the size and SHA-256 the manifest
+    records. An entry retention dropped as regenerable need not come back. A record that collect reads in a
+    lane folder the rows name, where the manifest lists none, is not the job as archived, and holds the job too."""
+    root = paths.JOBS / job_id
+    for entry in entries:
+        if entry.get("regen"):
+            continue
+        path = root / entry["p"] if entry["p"] else root
+        try:
+            st = os.lstat(path)
+        except (OSError, ValueError):
+            return None
+        kind = entry["sig"]["t"]
+        if kind == "d" and not stat.S_ISDIR(st.st_mode) or kind == "l" and not stat.S_ISLNK(st.st_mode):
+            return None
+        if kind == "f":
+            if not stat.S_ISREG(st.st_mode) or st.st_size != entry["size"]:
+                return None
+            try:
+                data = path.read_bytes()
+            except OSError:
+                return None
+            if len(data) != entry["size"] or hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                return None
+    listed = {entry["p"] for entry in entries}
+    for lane in attempts:
+        folder = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
+        if folder is None:
+            continue
+        for name in (*KEPT, "stream.jsonl", "stdout"):  # every record collect reads in a lane's folder
+            if os.path.lexists(folder / name) and f"{folder.name}/{name}" not in listed:
+                return None
+    return _listed(job_id, attempts)
+
+
+def _listed(job_id: str, attempts: list) -> dict[str, str]:
+    """The SHA-256 of each record collect reads from an archived job, by its path in the job's folder, as a marker
+    records them (`_mark`): for each lane that answered, its launch and finalization records, its prompt as sent
+    and its event stream; for each other lane that left one, its launch record."""
     files: dict[str, str] = {}
     for lane in attempts:
         folder = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
         if folder is None:
             continue
-        if not folder.is_dir():
-            return None  # a lane the rows name whose folder is not back
         if lane.get("state") == "succeeded":
             read = [folder / "launch.json", folder / "finalization.json", folder / "prompt.sent.md", _stream(folder)]
-        elif os.path.lexists(folder / "launch.json"):
-            read = [folder / "launch.json"]
         else:
-            continue  # the lane failed before Subfleet launched the provider
+            read = [folder / "launch.json"]
         for path in read:
             try:
-                data = path.read_bytes()
+                files[f"{folder.name}/{path.name}"] = hashlib.sha256(path.read_bytes()).hexdigest()
             except OSError:
-                return None
-            if path.suffix == ".json":
-                whole = _object(data) is not None
-            else:
-                whole = bool(data) if path.name == "prompt.sent.md" else _whole_stream(data)
-            if not whole:
-                return None
-            files[f"{folder.name}/{path.name}"] = hashlib.sha256(data).hexdigest()
+                continue  # a record the manifest never listed: the judge reads it as missing
     return files
 
 
-def restored(job_id: str, attempts: list) -> bool:
-    """Whether an archived job's files are back under Subfleet's jobs and whole (`_whole`), as after a restore by
-    this package or a complete one by hand. The folder alone proves nothing, and neither does a restore's exit
-    code. What this package recorded about its own restore (`_mark`) can only hold the job back:
+def restored(job_id: str, attempts: list, entries: list[dict] | None = None) -> bool:
+    """Whether an archived job is back under Subfleet's jobs as the archive's manifest lists it (`_manifest`,
+    `_complete`), as after a restore by this package or a complete one by hand. The folder alone proves nothing,
+    and neither does a restore's exit code, and nothing counts while the manifest does not read. What this
+    package recorded about its own restore (`_mark`) can only hold the job back:
 
     - `restoring`: a restore began and no end is on record (the tick died meanwhile), so nothing there counts;
     - `stopped`: nothing in the folder that restore left counts, since a prompt cut short, or a lane's folder
@@ -370,7 +521,8 @@ def restored(job_id: str, attempts: list) -> bool:
     state = mark.get("state")
     if state == "restoring" or (state == "stopped" and mark.get("folder") == _identity(folder)):
         return False
-    files = _whole(job_id, attempts)
+    entries = _manifest(job_id) if entries is None else entries
+    files = None if entries is None else _complete(job_id, attempts, entries)
     if files is None:
         return False
     if state == "verified":
@@ -444,7 +596,7 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
     (folder / "final.md").write_text(final, errors="backslashreplace")  # a JSON stream can escape a lone surrogate
     # The whole kept stream, not just the answer: a context that read a folder note can name the word
     # in its reasoning or an earlier message and leave it out of its answer. No prompt holds the word.
-    canary = audit.has_canary(stream, build.CANARY_WORD) or audit.has_canary(final, build.CANARY_WORD)
+    canary = carries_canary(stream) or carries_canary(final)  # as written, or escaped in a JSON string
     if canary:
         problems.append("the context wrote the sandbox's code word: it read a folder note")
     record = {
@@ -495,11 +647,11 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
 def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
     """One launch shape for each lane attempt in the job that left a launch record, answered or not, with
     each record that reads copied to `folder` as `launch.lane<k>.json`. A lane with no launch.json at all
-    failed before Subfleet launched the provider and adds nothing. A lane whose launch.json is there but
-    yields no shape (it cannot be read, does not hold a JSON object, or holds no arguments), or whose row
-    names no lane of this job (`lane_folder`), adds `UNREADABLE` in place of a shape (`audit.launch_shape`,
-    64 hex digits): no dry run tried it, so the dry run that cleared the attempt stops counting
-    (`dryrun.launched_otherwise`)."""
+    failed before Subfleet launched the provider and adds nothing, and so does a row that stands for a lane
+    not yet started (`placeholder`). A lane whose launch.json is there but yields no shape (it cannot be read,
+    does not hold a JSON object, or holds no arguments), or whose row names no lane of this job (`lane_folder`),
+    adds `UNREADABLE` in place of a shape (`audit.launch_shape`, 64 hex digits): no dry run tried it, so the dry
+    run that cleared the attempt stops counting (`dryrun.launched_otherwise`)."""
     lanes = info.get("attempts") if isinstance(info, dict) else None
     if lanes is None:
         return []
@@ -507,6 +659,8 @@ def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
         return [UNREADABLE]
     shapes = []
     for k, lane in enumerate(lanes, 1):
+        if placeholder(lane):
+            continue
         lane_dir = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
         if lane_dir is None:
             shapes.append(UNREADABLE)
@@ -526,6 +680,49 @@ def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
     return shapes
 
 
+def placeholder(row) -> bool:
+    """Whether a lane row stands for a lane not yet started: it names no lane (a null `attempt_id`), has no start
+    time, and is in a state before a start. Such a row shows no launch, and its job never ran a lane."""
+    return (isinstance(row, dict) and row.get("attempt_id") is None and row.get("started_at") is None
+            and row.get("state") in PLACEHOLDER_STATES)  # fmt: skip
+
+
+def job_row(info):
+    """The job row of a show record, read the same way for a context and a dry run: the row when it is an object
+    whose `state` is text; None when the record names no job state (no job row, or a row with no state), which
+    holds the attempt with `HOLD_NO_STATE`; False for anything else (a record or row of the wrong JSON type, or a
+    state that is not text), which fails it (`MALFORMED`, `dryrun.JOB_RECORD`)."""
+    if not isinstance(info, dict):
+        return False
+    job = info.get("job")
+    if job is None or (isinstance(job, dict) and job.get("state") is None):
+        return None
+    return job if isinstance(job, dict) and isinstance(job["state"], str) else False
+
+
+def lane_rows(info: dict, job_id: str) -> list[dict] | None:
+    """The lane rows of a show record, read the same way for a context and a dry run, or None when any has the
+    wrong form: rows that are not a list, a row that is not an object, a lane id that is neither text nor null, a
+    state that is not one of Subfleet's ten (`LANE_STATES`) in a row that is not a placeholder (`placeholder`), or
+    an answering lane whose id names no lane of this job (`lane_folder`)."""
+    lanes = info.get("attempts")
+    if lanes is None:
+        return []
+    if not isinstance(lanes, list):
+        return None
+    for lane in lanes:
+        if not isinstance(lane, dict):
+            return None
+        lane_id, state = lane.get("attempt_id"), lane.get("state")
+        if lane_id is not None and not isinstance(lane_id, str):
+            return None
+        if not placeholder(lane) and not (isinstance(state, str) and state in LANE_STATES):
+            return None
+        if state == "succeeded" and lane_folder(job_id, lane_id) is None:
+            return None
+    return lanes
+
+
 def _malformed(att: dict) -> bool:
     """Fail an attempt whose Subfleet record has the wrong shape; the tick goes on to the next attempt."""
     att.update(state="failed", problems=[MALFORMED])
@@ -534,37 +731,38 @@ def _malformed(att: dict) -> bool:
 
 def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
     """Bring one submitted attempt up to date. Returns whether its state changed. A record from Subfleet
-    of the wrong JSON type (the job id, the show record, its job row, the list of lane rows or a row in
-    it), or an answering lane whose row names no lane of this job, fails the attempt (`MALFORMED`)
-    instead of stopping the tick. An attempt with no record to judge stays submitted, and `show` prints
-    why, one fixed line a tick."""
+    of the wrong form (the job id, the show record, its job row, the list of lane rows or a row in it, as
+    `job_row` and `lane_rows` read them) fails the attempt (`MALFORMED`) instead of stopping the tick. An
+    attempt with no record to judge, or whose record names no job state, stays submitted, and one fixed line
+    a tick says why (`show`, `HOLD_NO_STATE`)."""
     job_id = att.get("job_id")
     if not isinstance(job_id, str):
         return _malformed(att)  # an id that is not text names no job to ask Subfleet about
     info = show(job_id)
     if info is None:
         return False  # `show` printed the holding line
-    job = info.get("job") if isinstance(info, dict) else None
-    job = {} if job is None and isinstance(info, dict) else job
-    if not isinstance(job, dict) or not isinstance(job.get("state"), (str, type(None))):
+    job = job_row(info)
+    if job is None:
+        print(HOLD_NO_STATE.format(_named(job_id)))
+        return False
+    if job is False:
         return _malformed(att)
-    if job.get("state") not in FINISHED:
+    if job["state"] not in FINISHED:
         return False
     att["job_state"], att["finished_at"] = job["state"], timestamp(job.get("finished_at"))
+    att.setdefault("first_seen_finished", store.now())  # written once: `dryrun.launched_otherwise` reads it
     folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
     # Every lane that started, answered or not, shows its launch to the dry run that cleared the attempt.
     att["lane_launch_shapes"] = lane_launches(info, folder, job_id)
-    lanes = [] if info.get("attempts") is None else info["attempts"]
-    if not isinstance(lanes, list) or not all(isinstance(a, dict) for a in lanes):
+    lanes = lane_rows(info, job_id)
+    if lanes is None:
         return _malformed(att)
     done = [a for a in lanes if a.get("state") == "succeeded"]
     if not done:
         # A job that ended before any lane started it (cancelled or expired in the queue) never ran.
-        att["state"] = "lost" if lanes else "withdrawn"
+        att["state"] = "lost" if any(not placeholder(a) for a in lanes) else "withdrawn"
         return True
-    src = lane_folder(job_id, done[-1].get("attempt_id"))
-    if src is None:
-        return _malformed(att)  # no path is built from an id that names anything but a lane of this job
+    src = lane_folder(job_id, done[-1]["attempt_id"])
     folder.mkdir(parents=True, exist_ok=True)
     for source, name in [*((src / n, n) for n in KEPT), (_stream(src), "stream.jsonl")]:
         try:
@@ -589,22 +787,46 @@ def rejudge(row: dict, meta: dict, att: dict) -> bool:
     return True
 
 
-def answer_rows(row: dict, att: dict) -> list[dict]:
+def _number(x) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+def _values(q: str, v) -> dict:
+    """One answer's value columns: its value (`answer_value`) and, for a quantity, its quantiles, each as a number;
+    every one `public.OLDER` when the private record holds anything but finite numbers in the current form."""
+    numbers = v if q in QUANTITY else [v]
+    whole = isinstance(numbers, list) and len(numbers) == (len(QUANTILE_KEYS) if q in QUANTITY else 1)
+    if whole and all(_number(x) for x in numbers):
+        try:
+            value = answer_value(q, v)
+        except (ArithmeticError, ValueError, TypeError):
+            value = None
+        if _number(value):
+            return {"value": repr(value), **(dict(zip(QUANTILE_KEYS, (repr(float(x)) for x in v))) if q in QUANTITY else {})}
+    return {"value": public.OLDER, **(dict.fromkeys(QUANTILE_KEYS, public.OLDER) if q in QUANTITY else {})}
+
+
+def answer_rows(row: dict, att: dict) -> list[dict] | None:
+    """A passed attempt's rows of `outputs/answers.csv`, one per question and key, or None when its private answer
+    record does not read (`loads`) or has another shape. A key the context's template lacks, and a value that is
+    not a finite number, show as `public.OLDER`."""
     folder = store.contexts_dir() / row["context"] / f"a{att['attempt']}"
-    data = json.loads((folder / "answer.json").read_text())
+    try:
+        values = loads((folder / "answer.json").read_text())["values"]
+        answers = [(q, key, v) for q in QUESTIONS for key, v in values[q].items()]
+    except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return None
+    keys = keys_for(row["arm"], row["cell"])[0]
     out = []
-    for q in QUESTIONS:
-        for key, v in data["values"][q].items():
-            rec = {c: "" for c in ANSWER_COLUMNS}
-            rec.update({k: row[k] for k in ("context", "file", "source_family", "family", "arm", "cell", "replicate", "wave")})
-            rec.update(
-                attempt=att["attempt"], question=q, key=key, value=repr(answer_value(q, v)),
-                repaired=int(bool(att.get("repairs"))), prior_read=int(bool(att.get("prior_key"))),
-                canary=int(bool(att.get("canary"))), job_id=public_job_id(att.get("job_id")),
-            )  # fmt: skip
-            if q in QUANTITY:
-                rec.update(dict(zip(QUANTILE_KEYS, (repr(float(x)) for x in v))))
-            out.append(rec)
+    for q, key, v in answers:
+        rec = {c: "" for c in ANSWER_COLUMNS}
+        rec.update({k: row[k] for k in ("context", "file", "source_family", "family", "arm", "cell", "replicate", "wave")})
+        rec.update(
+            attempt=att["attempt"], question=q, key=key if key in keys else public.OLDER, **_values(q, v),
+            repaired=int(bool(att.get("repairs"))), prior_read=int(bool(att.get("prior_key"))),
+            canary=int(bool(att.get("canary"))), job_id=public_job_id(att.get("job_id")),
+        )  # fmt: skip
+        out.append(rec)
     return out
 
 
@@ -617,24 +839,34 @@ def _csv(columns: list[str], rows: list[dict]) -> str:
 
 
 def write_tables() -> tuple[int, int]:
+    """Rebuild both public tables from the private store. Each field takes only what `public` allows, so a record
+    an earlier version wrote with text in another form shows `public.OLDER` there; a passed attempt whose answer
+    record does not read gives no answer rows and one fixed line (`ANSWER_UNREAD`)."""
     rows = store.design_rows()
     answers, attempts = [], []
     for r in rows:
         meta = store.read_meta(r["context"])
         for att in meta["attempts"]:
+            field = public.field
             attempts.append(
                 {
-                    "context": r["context"], "attempt": att["attempt"], "job_id": public_job_id(att.get("job_id")),
-                    "state": att["state"], "problems": " | ".join(att.get("problems") or []),
-                    "tool_calls": att.get("tool_calls", ""), "model_served": att.get("model_served") or "",
-                    "attested": att.get("attested", ""), "lead_sha256": att.get("lead_sha256") or "",
-                    "repairs": att.get("repairs", ""), "prior_key": att.get("prior_key") or "",
-                    "canary": att.get("canary", ""), "dispatched_at": att.get("dispatched_at", ""),
+                    "context": r["context"], "attempt": field(att.get("attempt"), "count"),
+                    "job_id": public_job_id(att.get("job_id")),
+                    "state": field(att.get("state"), "one_of", public.ATTEMPT_STATES),
+                    "problems": " | ".join(public.problems(att.get("problems")) or []),
+                    "tool_calls": field(att.get("tool_calls"), "count"), "model_served": field(att.get("model_served"), "model"),
+                    "attested": field(att.get("attested"), "flag"), "lead_sha256": field(att.get("lead_sha256"), "hex"),
+                    "repairs": field(att.get("repairs"), "count"), "prior_key": field(att.get("prior_key") or None, "prior_key"),
+                    "canary": field(att.get("canary"), "flag"), "dispatched_at": field(att.get("dispatched_at"), "time"),
                     "finished_at": timestamp(att.get("finished_at")) or "",
                 }  # fmt: skip
             )
-            if att["state"] == "passed":
-                answers += answer_rows(r, att)
+            if att.get("state") == "passed":
+                rows_ = answer_rows(r, att)
+                if rows_ is None:
+                    print(ANSWER_UNREAD.format(r["context"], field(att.get("attempt"), "count")))
+                else:
+                    answers += rows_
     paths.OUTPUTS.mkdir(exist_ok=True)
     # Each table replaces the old one whole, so a reader never meets one half written; `analysis` checks
     # that the two it read show one collection.
@@ -681,7 +913,12 @@ def flagged() -> dict[str, dict]:
             if not key:
                 continue
             answer = store.contexts_dir() / r["context"] / f"a{att['attempt']}" / "answer.json"
-            count(key, str(json.loads(answer.read_text())["forecaster"].get("prior_context") or "").strip(), "study")
+            try:
+                text = str(loads(answer.read_text())["forecaster"].get("prior_context") or "").strip()
+            except (OSError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+                print(TEXT_UNREAD.format(r["context"], public.field(att.get("attempt"), "count")))
+                continue
+            count(key, text, "study")
     from . import dryrun
 
     for key, text in dryrun.flagged_texts().items():  # the dry runs' texts take the same reading, by their own rubric
@@ -766,6 +1003,19 @@ def decide(key_prefix: str, decision: str, reason: str, reader: str = "", *, cod
         if PRIOR_REVIEW.exists():
             with PRIOR_REVIEW.open() as f:
                 rows = list(csv.DictReader(f))
+        # A row an earlier version filed with text in another form (its own words, or a quote, as a reason) goes
+        # to the private store as it was, once, and the public file keeps only what `public` allows.
+        older = [r for r in rows if public.reading_row(r) != r]
+        if older:
+            kept = paths.PRIVATE / "review" / "prior_context_older.csv"
+            fields = ["key", "decision", "reason", "reader", "read_at"]
+            known = []
+            if kept.exists():
+                with kept.open() as f:
+                    known = list(csv.DictReader(f))
+            new = [{k: r.get(k) for k in fields} for r in older]
+            store.write_atomic(kept, _csv(fields, known + [r for r in new if r not in known]))
+        rows = [public.reading_row(r) for r in rows]
         rows.append({"key": key, "decision": decision, "reason": code, "reader": reader, "read_at": store.now()})
         PRIOR_REVIEW.parent.mkdir(exist_ok=True)
         store.write_atomic(PRIOR_REVIEW, _csv(["key", "decision", "reason", "reader", "read_at"], rows))

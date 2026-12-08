@@ -205,9 +205,11 @@ def shape(family: str, att: dict) -> str | None:
     is missing or does not read as a launch."""
     if att.get("launch_shape"):
         return att["launch_shape"]
+    from .collect import loads
+
     launch = folder() / family / f"a{att.get('attempt')}" / "launch.json"
     try:
-        return audit.launch_shape(json.loads(launch.read_text()))
+        return audit.launch_shape(loads(launch.read_text()))  # a record holding NaN or Infinity gives no shape
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
         return None
 
@@ -217,7 +219,10 @@ def launched_otherwise(family: str, att: dict) -> list[str]:
     one showed a launch shape (`audit.launch_shape`) this dry run did not try, and either this dry run
     cleared the attempt, or the dry run that cleared it did not try that shape either and the attempt's
     job ended no earlier than this dry run's. A lane can launch only before its job ends, so that takes in
-    every launch after this dry run finished; an attempt with no end time on record counts too. Dispatch
+    every launch after this dry run finished. An attempt with no end time from Subfleet counts by when collection
+    first saw its job finished (`first_seen_finished`): first seen no later than the second this dry run went
+    out, its lanes launched before this dry run did, and it never leaves it behind; first seen later, or with no
+    such time on record, it counts. Dispatch
     records the dry run that cleared each attempt (`dryrun_attempt`). An attempt sent before it did so
     counts by time: sent no earlier than this dry run's job finished and, once a later dry run of the
     same launch passed, before that one's job finished. A lane that left no launch record counts for
@@ -249,7 +254,12 @@ def launched_otherwise(family: str, att: dict) -> list[str]:
                 if k not in tried:
                     tried[k] = shape(family, dry[k]) if k in dry else None
                 ended = _when(a.get("finished_at"))  # never the time it went out: its lane launched after that
-                cleared = bool(shapes - {own, tried[k]}) and (start is None or ended is None or ended >= start)
+                if ended is not None:
+                    late = start is None or ended >= start
+                else:  # a tick collects contexts before it sends a dry run, so the same second counts as before
+                    seen, sent = _when(a.get("first_seen_finished")), _when(att.get("dispatched_at"))
+                    late = seen is None or sent is None or seen > sent
+                cleared = bool(shapes - {own, tried[k]}) and late
             else:  # jobs can finish and the next context go out within the same recorded second
                 sent = _when(a.get("dispatched_at"))
                 cleared = since is not None and sent is not None and sent >= since and (until is None or sent < until)
@@ -400,16 +410,15 @@ def judge(family: str, attempt_folder) -> dict:
     passes only when it was sent `PROMPT` byte for byte. The event stream reads as collect reads a context's:
     its bytes as UTF-8, split at line feeds only, and a stream that is not UTF-8 fails with collect's fixed
     problem (`collect.NOT_UTF8`). final.md takes a lone surrogate written out, as collect writes it."""
-    from . import build
-    from .collect import NOT_UTF8
+    from .collect import NOT_UTF8, carries_canary, loads
 
     read = lambda name: (attempt_folder / name).read_text() if (attempt_folder / name).exists() else ""  # noqa: E731
     kept, unread = {}, []
     for name in ("launch.json", "finalization.json"):
         try:
             text = read(name)
-            kept[name] = json.loads(text) if text else None
-        except (ValueError, RecursionError):  # cut short, not UTF-8, or nested too deep
+            kept[name] = loads(text) if text else None
+        except (ValueError, RecursionError):  # cut short, not UTF-8, nested too deep, or holding NaN or Infinity
             kept[name] = "unreadable"
         if kept[name] is not None and not isinstance(kept[name], dict):
             unread.append(f"records: {name} does not read as a JSON object")
@@ -427,7 +436,7 @@ def judge(family: str, attempt_folder) -> dict:
     sent = attempt_folder / "prompt.sent.md"
     if not sent.is_file() or sent.read_bytes() != PROMPT.encode():
         problems.append("the prompt as sent differs from the dry-run prompt")
-    canary = audit.has_canary(stream, build.CANARY_WORD) or audit.has_canary(check["final"], build.CANARY_WORD)
+    canary = carries_canary(stream) or carries_canary(check["final"])  # as written, or escaped in a JSON string
     if canary:
         problems.append("the context wrote the sandbox's code word: it read a folder note")
     more, prior = answer_problems(check["final"])
@@ -485,25 +494,19 @@ def flagged_texts() -> dict[str, str]:
     return out
 
 
-def _job(info, job_id) -> tuple[dict, list[dict]] | None:
-    """Subfleet's job row and lane attempt rows from `show`, or None when one has the wrong form: a job or
-    row that is not an object, attempts that are not a list, a state that is not text, or an answering
-    lane whose id names no lane of this job (`collect.lane_folder`), so no path is built from another
-    job's name."""
-    from .collect import lane_folder
+def _job(info, job_id) -> tuple[dict | None, list[dict]] | None:
+    """Subfleet's job row and lane attempt rows from `show`, read by the validator a context's collection uses
+    (`collect.job_row`, `collect.lane_rows`): None when either has the wrong form, so no path is built from
+    another job's name; a job of None when the record names no job state, which holds the dry run."""
+    from .collect import job_row, lane_rows
 
-    if not isinstance(info, dict):
+    job = job_row(info)
+    if job is False:
         return None
-    job = {} if info.get("job") is None else info["job"]
-    lanes = [] if info.get("attempts") is None else info["attempts"]
-    if not isinstance(job, dict) or not isinstance(lanes, list) or not all(isinstance(a, dict) for a in lanes):
-        return None
-    if any(x.get("state") is not None and not isinstance(x.get("state"), str) for x in [job, *lanes]):
-        return None
-    answered = [a.get("attempt_id") for a in lanes if a.get("state") == "succeeded"]
-    if not all(lane_folder(job_id, aid) for aid in answered):
-        return None
-    return job, lanes
+    if job is None:
+        return None, []
+    lanes = lane_rows(info, job_id)
+    return None if lanes is None else (job, lanes)
 
 
 def _gather(family: str, att: dict, lanes: list[dict], stale: bool) -> None:
@@ -532,7 +535,7 @@ def collect(family: str, show) -> bool:
     """Bring the family's submitted dry run, and any in review, up to date. Returns whether anything
     changed. A record that Subfleet or the provider wrote in a form the judge cannot read fails its dry
     run with a fixed problem, so it never stops the tick."""
-    from .collect import FINISHED
+    from .collect import FINISHED, HOLD_NO_STATE, _named, placeholder
 
     meta = read_meta(family)
     changed = False
@@ -553,12 +556,16 @@ def collect(family: str, show) -> bool:
             changed = True
             continue
         job, lanes = rows
-        if job.get("state") not in FINISHED:
+        if job is None:
+            print(HOLD_NO_STATE.format(_named(att["job_id"])))
+            continue
+        if job["state"] not in FINISHED:
             continue  # an earlier launch's dry run waits for its job too, so its records are kept
-        att["job_state"], att["finished_at"] = job.get("state"), finish_time(job.get("finished_at"))
+        att["job_state"], att["finished_at"] = job["state"], finish_time(job.get("finished_at"))
+        att.setdefault("first_seen_finished", store.now())  # written once
         changed = True
         if not any(a.get("state") == "succeeded" for a in lanes):
-            att["state"] = "lost" if lanes else "withdrawn"
+            att["state"] = "lost" if any(not placeholder(a) for a in lanes) else "withdrawn"
             continue
         try:
             _gather(family, att, lanes, stale)
@@ -615,7 +622,35 @@ def supplied(att: dict) -> dict:
     }
 
 
+# What outputs/dryrun.json shows of each dry run's own record, in order, and the kind of value each field takes
+# (`public.field`); `supplied` gives the three fields Subfleet or a provider supplied.
+PUBLIC_FIELDS = {"attempt": "count", "state": "state", "signature": "hex", "prompt_sha256": "hex", "job_state": None,
+                 "finished_at": None, "problems": "problems", "tool_calls": "count", "model_served": None,
+                 "attested": "flag", "canary": "flag", "prior_context_none": "flag", "prior_key": "prior_key",
+                 "contaminated": "flag", "again": "flag", "open": "counts"}  # fmt: skip
+
+
+def _shown_fields(att: dict) -> dict:
+    """A dry run's own record as outputs/dryrun.json shows it (`PUBLIC_FIELDS`)."""
+    from . import public
+
+    out = {}
+    for key, kind in PUBLIC_FIELDS.items():
+        if kind == "state":
+            out[key] = public.field(att.get(key), "one_of", public.ATTEMPT_STATES)
+        elif kind == "problems":
+            out[key] = public.problems(att.get(key))
+        elif kind is not None:
+            out[key] = public.field(att.get(key), kind)
+    return {**{k: out.get(k) for k in PUBLIC_FIELDS}, **supplied(att)}
+
+
 def write_public() -> None:
+    """Write outputs/dryrun.json. Each field takes only what `public` allows: a fixed state or problem, a count, a
+    flag, a hash, a key, or what `supplied` keeps; anything else, which only a record an earlier version wrote can
+    hold, shows as `public.OLDER`, and the private record keeps it."""
+    from . import public
+
     out = {}
     for fam in design.FAMILIES:
         out[fam] = {
@@ -623,11 +658,8 @@ def write_public() -> None:
             "signature": signature(fam),
             "attempts": [
                 {"current": a.get("signature") == signature(fam),
-                 "launch_shape": shape(fam, a), "contexts_launched_otherwise": drifted(fam, a),
-                 **{k: a.get(k) for k in ("attempt", "state", "signature", "prompt_sha256", "job_state", "finished_at",
-                                          "problems", "tool_calls", "model_served", "attested", "canary",
-                                          "prior_context_none", "prior_key", "contaminated", "again", "open")},
-                 **supplied(a)}  # fmt: skip
+                 "launch_shape": public.field(shape(fam, a), "hex"), "contexts_launched_otherwise": drifted(fam, a),
+                 **_shown_fields(a)}  # fmt: skip
                 for a in read_meta(fam)["attempts"]
             ],
         }
