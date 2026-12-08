@@ -41,7 +41,10 @@ run that ends with no answer goes again, and so does a withdrawn job.
 After two failed dry runs, three that ended with no answer, one contaminated reading, or a second
 passed dry run left behind, the model stops until a person reads them and sends the next with
 `cutoff dryrun --family F --again`. A change of the launch, a policy file that cannot be read included,
-never ends that hold (`held_over`). The dry-run answer reads as a study answer does
+or of the dry-run prompt never ends that hold (`held_over`), and a return to an earlier launch never
+brings back a hold that a later `--again` ended. The dry run a person sends that way restarts the counts
+for every launch and is that hold's last try: when it fails, the model stops again at once (`_rule`). A
+dry run still out when the person sent it keeps counting when its result comes (`open`). The dry-run answer reads as a study answer does
 (`response.extract_json`), by its own key: the last fenced block that holds "prior_context", with the
 trailing-comma repair a context's answer gets. A record of the wrong form fails its dry run with a fixed
 problem instead of stopping the tick. Only an earlier launch's dry run reads the prompt file Subfleet
@@ -264,43 +267,58 @@ def authorizing(family: str) -> dict | None:
     return cleared[-1] if cleared else None
 
 
-def _rule(family: str, atts: list[dict]) -> str:
-    """Where one launch's dry runs stand, by the rule `standing` gives. Only a passed dry run that was sent `PROMPT`
-    (`_counts`) and that no later launch left behind passes the launch. Every passed one that a later launch left
-    behind counts toward the drift hold, whatever prompt it was judged against: a change of the dry-run prompt
-    changes the signature, and must not end a hold that only `--again` ends."""
+def last_again(atts: list[dict]) -> dict | None:
+    """The latest dry run a person sent with `--again`, or None."""
+    agains = [a for a in atts if a.get("again")]
+    return max(agains, key=lambda a: a.get("attempt") or 0) if agains else None
+
+
+def counted(att: dict, again: dict | None) -> bool:
+    """Whether a dry run counts toward a hold: every one until a person sends one with `--again`; from then on that
+    one, every one sent after it, and every one still out when it went (its `open` list)."""
+    if again is None:
+        return True
+    return (att.get("attempt") or 0) >= (again.get("attempt") or 0) or att.get("attempt") in (again.get("open") or [])
+
+
+def _rule(family: str, atts: list[dict], again: dict | None = None) -> str:
+    """Where one launch's dry runs stand, by the rule `standing` gives; `again` is the model's latest dry run a person
+    sent with `--again` (`last_again`), whatever launch sent it. That dry run is its hold's last try: when it belongs
+    to this launch and failed, the launch holds the model, whatever else passed. Otherwise only a passed dry run that
+    was sent `PROMPT` (`_counts`) and that no later launch left behind passes the launch, whenever it was sent. The
+    hold's counts take only the dry runs that count toward a hold (`counted`), and every passed one among them that a
+    later launch left behind counts toward the drift hold, whatever prompt it was judged against: a change of the
+    dry-run prompt changes the signature, and must not end a hold that only `--again` ends."""
+    if again is not None and any(a.get("attempt") == again.get("attempt") and a["state"] == "failed" for a in atts):
+        return "held"
     states = [a["state"] for a in atts]
     behind = [a["state"] == "passed" and drifted(family, a) > 0 for a in atts]
-    left = sum(behind)
     if any(a["state"] == "passed" and _counts(a) and not b for a, b in zip(atts, behind)):
         return "passed"
     if "submitted" in states:
         return "live"
     if "review" in states:
         return "review"
-    if (states.count("failed") >= MAX_FAILED or states.count("lost") >= MAX_LOST or left >= MAX_DRIFTED
-            or any(a.get("contaminated") for a in atts)):  # fmt: skip
+    held = [(a, b) for a, b in zip(atts, behind) if counted(a, again)]
+    kept = [a["state"] for a, _ in held]
+    if (kept.count("failed") >= MAX_FAILED or kept.count("lost") >= MAX_LOST or sum(b for _, b in held) >= MAX_DRIFTED
+            or any(a.get("contaminated") for a, _ in held)):  # fmt: skip
         return "held"
     return "due"
 
 
 def held_over(family: str, sig: str | None = None) -> list[list[dict]]:
     """The dry runs of each launch other than the current one (`sig`, by default `signature`) that still
-    hold the model: by the rule `standing` gives they are held, and no dry run that a person sent with
-    `--again` (`again`) came after the last of them."""
+    hold the model by the rule `standing` gives (`_rule`). A dry run a person sent with `--again` ends every
+    hold before it: only that one and the dry runs `counted` with it can hold the model again."""
     atts = read_meta(family)["attempts"]
     sig = signature(family) if sig is None else sig
+    again = last_again(atts)
     groups: dict = {}
     for a in atts:
         if a.get("signature") != sig:
             groups.setdefault(a.get("signature"), []).append(a)
-    out = []
-    for group in groups.values():
-        last = max(a.get("attempt") or 0 for a in group)
-        released = any(a.get("again") and (a.get("attempt") or 0) > last for a in atts)
-        if not released and _rule(family, group) == "held":
-            out.append(group)
-    return out
+    return [group for group in groups.values() if _rule(family, group, again) == "held"]
 
 
 def standing(family: str) -> str:
@@ -313,7 +331,8 @@ def standing(family: str) -> str:
     shape it did not try (`launched_otherwise`): the model then needs a new one, and that left-behind pass
     counts toward the drift hold whatever prompt it was judged against (`_rule`). A hold outlasts any change
     of the launch, the policy file's included, even one that cannot be read: an earlier launch's dry runs
-    that held the model keep it held (`held_over`) until a person sends the next with `--again`. The policy
+    that held the model keep it held (`held_over`) until a person sends the next with `--again`, which
+    restarts the counts for every launch and is that hold's last try (`_rule`, `counted`). The policy
     is read once, so a file rewritten meanwhile cannot show the held launch as both current and not."""
     atts = read_meta(family)["attempts"]
     if any(a.get("state") == "review" for a in atts):
@@ -321,7 +340,7 @@ def standing(family: str) -> str:
     sig = signature(family)
     if held_over(family, sig):
         return "held"
-    return _rule(family, [a for a in atts if a.get("signature") == sig])
+    return _rule(family, [a for a in atts if a.get("signature") == sig], last_again(atts))
 
 
 def passed(family: str) -> bool:
@@ -565,8 +584,9 @@ def send(family: str, again: bool = False) -> str | None:
         return None
     meta["attempts"].append({"attempt": attempt, "job_id": job_id, "command": cmd, "signature": signature(family),
                              "dispatched_at": store.now(), "state": "submitted"})  # fmt: skip
-    if again:
+    if again:  # the dry runs still out keep counting toward a hold when their results come (`counted`)
         meta["attempts"][-1]["again"] = True
+        meta["attempts"][-1]["open"] = [a.get("attempt") for a in meta["attempts"][:-1] if a.get("state") in ("submitted", "review")]
     write_meta(meta)
     return job_id
 
@@ -596,7 +616,7 @@ def write_public() -> None:
                  "launch_shape": shape(fam, a), "contexts_launched_otherwise": drifted(fam, a),
                  **{k: a.get(k) for k in ("attempt", "state", "signature", "prompt_sha256", "job_state", "finished_at",
                                           "problems", "tool_calls", "model_served", "attested", "canary",
-                                          "prior_context_none", "prior_key", "contaminated")},
+                                          "prior_context_none", "prior_key", "contaminated", "again", "open")},
                  **supplied(a)}  # fmt: skip
                 for a in read_meta(fam)["attempts"]
             ],
