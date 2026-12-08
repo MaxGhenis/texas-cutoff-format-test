@@ -30,27 +30,41 @@ verdicts read equivalent and, on both primary questions, the unadjusted 90% inte
 grid lies inside the margin; otherwise those jumps beside the alone arm's pooled jumps from this test.
 
 **When it runs.** The registered analysis runs once, when no context of the design stays due, live or
-in review (`design_counts`, from the public tables), every row of the two tables holds exactly its
-table's columns (`whole_rows`), the answers table holds exactly the answers of the attempts the
-attempts table marks passed, under the design's own columns (`table_agreement`), and the replicate
-rule's record exists, still agrees with the rule on wave 1's answers (`replicate_record`) and gives
-the number of contexts a share the analysis counts. `main` reads each table once (`read_tables`) and
-takes every number from that reading. It labels any other run INTERIM and names each condition that
-failed, so a skipped rule, an edited record, a table cut inside a row or tables from two collections
-cannot yield a registered result.
+in review (`design_counts`, from the public tables), each table's header is its registered columns
+(`collect.ANSWER_COLUMNS`, `collect.ATTEMPT_COLUMNS`) and every row holds exactly those columns
+(`read_table`), the answers table holds exactly the answers of the attempts the attempts table marks
+passed (`table_agreement`), every answer row carries its context's columns of `design/contexts.csv`
+(`rows_off_design`), and the replicate rule's record exists, still agrees with the rule on wave 1's
+answers (`replicate_record`) and gives the number of contexts a share the analysis counts. A
+`design/replicates.json` that does not read as JSON, or holds no whole number "replicates" from 3 to 6,
+counts as a missing record (`read_record`). `main` reads each file once (`read_tables`), takes every
+number from that reading, and hands the registration check the SHA-256 of the bytes it read, so the
+report on the registration describes the same bytes. It labels any other run INTERIM and names each
+condition that failed, so a skipped rule, an edited record, a table cut inside a row, a table under
+another header or tables from two collections cannot yield a registered result. A run that raises
+first replaces `outputs/results.md` and `outputs/results.json` with a short INTERIM note in fixed
+words, so no earlier result stands beside a run that could not read its inputs.
+
+**The rule's own gate.** `write_replicates` writes its one-time record only when wave 1's rows pass the
+checks the analysis applies: both tables carry their registered headers and whole rows, and the
+answers table holds exactly the answers of wave 1's passed attempts in the private store, each under
+its context's design columns, with no other wave-1 row.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import json
 import math
 from collections import Counter, defaultdict
+from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
-from . import design, paths, registration, sources, store
+from . import collect, design, paths, registration, sources, store
 from .jump import DIRECTION, KEYS, QUESTIONS, jump
 
 ARMS = ("grid", "alone", "told")
@@ -63,28 +77,43 @@ def _rows(n: int, what: str = "row") -> str:
     return f"{n} {what}{'' if n == 1 else 's'}"
 
 
-def whole_rows(f) -> tuple[list[dict], int]:
-    """A table's rows that hold exactly its header's columns, and how many rows do not. `csv.DictReader`
-    fills a short row's missing columns with None and keeps a long row's extra fields under the key
-    None, so a table cut inside a row would otherwise read as whole, with that row's last value cut."""
-    rows = list(csv.DictReader(f))
+def _text(data: bytes) -> io.TextIOWrapper:
+    """Bytes already read, as `open` gives a file's text."""
+    return io.TextIOWrapper(io.BytesIO(data))
+
+
+def read_table(data: bytes, columns) -> tuple[list[dict], int, bool]:
+    """A public table from its bytes: the rows that hold exactly its columns, how many rows do not, and
+    whether its header is `columns`, its registered columns. `csv.DictReader` fills a short row's
+    missing columns with None and keeps a long row's extra fields under the key None, so a table cut
+    inside a row would otherwise read as whole, with that row's last value cut. Under any other header
+    no column can be trusted to hold what its name says, so no row of it counts as whole."""
+    reader = csv.DictReader(_text(data))
+    rows = list(reader)
+    if reader.fieldnames != list(columns):
+        return [], len(rows), False
     whole = [r for r in rows if None not in r and None not in r.values()]
-    return whole, len(rows) - len(whole)
+    return whole, len(rows) - len(whole), True
 
 
-def answer_table(path=None) -> tuple[list[dict], int]:
-    """Every whole row of `outputs/answers.csv`, its numbers read, and how many rows a cut left."""
-    with open(path or paths.OUTPUTS / "answers.csv") as f:
-        rows, cut = whole_rows(f)
+def answer_table(path=None, data: bytes | None = None) -> tuple[list[dict], int, bool]:
+    """Every whole row of `outputs/answers.csv` (or of `data`, its bytes already read), its numbers read;
+    how many rows are not whole; and whether its header is `collect.ANSWER_COLUMNS`."""
+    if data is None:
+        data = Path(path or paths.OUTPUTS / "answers.csv").read_bytes()
+    rows, cut, header = read_table(data, collect.ANSWER_COLUMNS)
     for r in rows:
         r["replicate"], r["wave"], r["value"] = int(r["replicate"]), int(r["wave"]), float(r["value"])
-    return rows, cut
+    return rows, cut, header
 
 
 def load(path=None, max_replicate: int | None = None, strict: bool = False, wave: int | None = None) -> list[dict]:
     """The answer rows that count: replicates up to `max_replicate`; with `strict`, no repaired answer
-    and none whose prior_context needed the reading. It refuses a table that holds a cut row."""
-    rows, cut = answer_table(path)
+    and none whose prior_context needed the reading. It refuses a table under another header or one
+    that holds a cut row."""
+    rows, cut, header = answer_table(path)
+    if not header:
+        raise ValueError(f"the header of {path or 'outputs/answers.csv'} differs from its registered columns")
     if cut:
         raise ValueError(f"{path or 'outputs/answers.csv'} holds {_rows(cut)} with a missing or extra column")
     return select(rows, max_replicate, strict, wave)
@@ -375,27 +404,40 @@ def write_replicates() -> int:
     """Apply the registered rule once the first batch has finished, and record the result."""
     target = paths.DESIGN / "replicates.json"
     if target.exists():
-        print("design/replicates.json exists already:", json.loads(target.read_text())["replicates"])
+        record, _ = read_record(target.read_bytes())
+        print("design/replicates.json exists already:", record["replicates"] if record else "it does not read as the rule's record")
         return 1
-    wave1 = [r for r in store.design_rows() if r["wave"] == 1]
-    status = [store.summary(store.read_meta(r["context"]))["status"] for r in wave1]
+    contexts = store.design_rows()
+    wave1 = [r for r in contexts if r["wave"] == 1]
+    metas = [store.read_meta(r["context"]) for r in wave1]
+    status = [store.summary(m)["status"] for m in metas]
     # The rule waits for the blinded readings too: an answer in review would otherwise be missing from
     # the spreads.
     open_ = sum(s in ("due", "live", "review") for s in status)
     if open_:
         print(f"the first batch has not finished: {open_} of {len(wave1)} contexts still running or awaiting a reading")
         return 1
-    # The spreads come from outputs/answers.csv: it has to hold every wave-1 context the store has passed,
-    # in whole rows. One reading of the table serves both the check and the rule.
-    passed = {r["context"] for r, st in zip(wave1, status) if st == "passed"}
-    answers, cut = answer_table()
-    if cut:
-        print(f"outputs/answers.csv holds {_rows(cut)} with a missing or extra column: run `cutoff collect` first")
-        return 1
-    answers = select(answers, wave=1)
-    in_table = {row["context"] for row in answers}
-    if passed != in_table:
-        print(f"outputs/answers.csv holds {len(in_table)} wave-1 contexts and the store has passed {len(passed)}: run `cutoff collect` first")
+    # The spreads come from outputs/answers.csv, so wave 1's rows there must pass the checks the analysis
+    # applies: both tables under their registered headers and whole, and exactly the answers of wave 1's
+    # passed attempts in the store, each under its context's design columns, with no other wave-1 row.
+    # One reading of the table serves both the check and the rule.
+    answers, cut, header = answer_table()
+    _, cut_attempts, header_attempts = attempt_table()
+    for name, ok, n in (("answers", header, cut), ("attempts", header_attempts, cut_attempts)):
+        if not ok:
+            print(f"the header of outputs/{name}.csv differs from its registered columns: run `cutoff collect` first")
+            return 1
+        if n:
+            print(f"outputs/{name}.csv holds {_rows(n)} with a missing or extra column: run `cutoff collect` first")
+            return 1
+    ids = {r["context"] for r in wave1}
+    answers = [row for row in answers if row["context"] in ids or row["wave"] == 1]
+    agree = table_agreement(answers, {r["context"]: m["attempts"] for r, m in zip(wave1, metas)}, contexts)
+    off = rows_off_design(answers, contexts)
+    if agree["attempts_with_wrong_rows"] or agree["rows_without_attempt"] or off:
+        print(f"outputs/answers.csv does not hold exactly wave 1's passed answers ({agree['attempts_with_wrong_rows']} passed "
+              f"attempts lack their answer rows or repeat one, {agree['rows_without_attempt']} answer rows come from no passed "
+              f"attempt, {off} answer rows differ from their context's design columns): run `cutoff collect` first")  # fmt: skip
         return 1
     r, spread, fallback = rule_now(answers)
     record = {
@@ -442,7 +484,9 @@ def _standing_lines(result: dict) -> list[str]:
         if d["open"]:
             why.append(f"{d['open']} context{'s remain' if d['open'] != 1 else ' remains'} open ({d['due']} due, {d['live']} "
                        f"running, {d['review']} awaiting the reading)")  # fmt: skip
-        if rr["recorded"] is None or not rr["agree"]:
+        if result.get("record_file") == "unreadable":
+            why.append("design/replicates.json does not read as the replicate rule's record, so the record counts as missing")
+        elif rr["recorded"] is None or not rr["agree"]:
             why.append("the replicate rule's record is missing or disagrees with the rule")
         elif rr["used"] != rr["recorded"]:
             why.append(f"the analysis counts {rr['used']} contexts a share where the replicate rule's record says "
@@ -451,15 +495,24 @@ def _standing_lines(result: dict) -> list[str]:
         if t and (t["attempts_with_wrong_rows"] or t["rows_without_attempt"]):
             why.append(f"the answer and attempt tables disagree ({t['attempts_with_wrong_rows']} passed attempts lack their "
                        f"answer rows or repeat one, {t['rows_without_attempt']} answer rows come from no passed attempt)")  # fmt: skip
+        if off := result.get("rows_off_design"):
+            why.append(f"{_rows(off, 'answer row')} {'differ' if off != 1 else 'differs'} from {'their' if off != 1 else 'its'} "
+                       "context's design columns in design/contexts.csv")  # fmt: skip
         if cut and any(cut.values()):
             why.append(f"the answer and attempt tables hold cut rows ({_rows(cut['answers'], 'answer row')} and "
                        f"{_rows(cut['attempts'], 'attempt row')} with a missing or extra column)")  # fmt: skip
+        for name, wrong in (result.get("wrong_header") or {}).items():
+            if wrong:
+                why.append(f"the header of outputs/{name}.csv differs from its registered columns")
         lines += [f"**INTERIM.** {'; '.join(why).capitalize()}. The registered analysis runs once, when no context stays "
                   "open, the answer and attempt tables are whole and agree, and the rule's record stands; nothing below "
                   "is a registered result.", ""]  # fmt: skip
     lines.append(f"The design at {rr['used']} contexts a share: {d['passed']} passed, {d['stopped']} stopped, "
                  f"{d['open']} open.")  # fmt: skip
-    if rr["recorded"] is None:
+    if result.get("record_file") == "unreadable":
+        rule = ("**design/replicates.json does not read as the replicate rule's record" +
+                (f"; on wave 1's answers the rule gives {rr['rule_now']}.**" if rr["wave_1_finished"] else ", and wave 1 has not finished.**"))  # fmt: skip
+    elif rr["recorded"] is None:
         rule = ("The replicate rule has not run: wave 1 has not finished." if not rr["wave_1_finished"] else
                 f"**The replicate rule has no record, though wave 1 has finished; on its answers the rule gives {rr['rule_now']}.**")
     elif not rr["wave_1_finished"]:
@@ -566,17 +619,21 @@ def report(result: dict, strict: dict | None = None, reg: dict | None = None) ->
     return "\n".join(lines) + "\n"
 
 
-def attempt_table() -> tuple[dict[str, list[dict]], int]:
-    """{context: [{attempt, state}]} from the whole rows of `outputs/attempts.csv`, and how many rows a cut
-    left; empty before any attempt. A context whose attempt row is cut reads as having one attempt fewer."""
+def attempt_table(data: bytes | None = None) -> tuple[dict[str, list[dict]], int, bool]:
+    """{context: [{attempt, state}]} from the whole rows of `outputs/attempts.csv` (or of `data`, its
+    bytes already read; None when it is missing), how many rows are not whole, and whether its header
+    is `collect.ATTEMPT_COLUMNS`; empty before any attempt. A context whose attempt row is cut reads as
+    having one attempt fewer."""
     out: dict = defaultdict(list)
-    path, cut = paths.OUTPUTS / "attempts.csv", 0
-    if path.exists():
-        with path.open() as f:
-            rows, cut = whole_rows(f)
-        for row in rows:
-            out[row["context"]].append({"attempt": row["attempt"], "state": row["state"]})
-    return dict(out), cut
+    if data is None:
+        path = paths.OUTPUTS / "attempts.csv"
+        if not path.exists():
+            return {}, 0, True
+        data = path.read_bytes()
+    rows, cut, header = read_table(data, collect.ATTEMPT_COLUMNS)
+    for row in rows:
+        out[row["context"]].append({"attempt": row["attempt"], "state": row["state"]})
+    return dict(out), cut, header
 
 
 def attempt_states() -> dict[str, list[dict]]:
@@ -584,17 +641,67 @@ def attempt_states() -> dict[str, list[dict]]:
     return attempt_table()[0]
 
 
+def read_record(data: bytes | None) -> tuple[dict | None, str]:
+    """The replicate rule's record from the bytes of `design/replicates.json` (None when the file is
+    missing), and whether the file is `missing`, `reads`, or is `unreadable`. A file reads only as a
+    JSON object whose "replicates" is a whole number from 3 to 6; any other file counts as a missing
+    record, and reading it never raises."""
+    if data is None:
+        return None, "missing"
+    try:
+        record = json.loads(data)
+    except (ValueError, RecursionError):
+        return None, "unreadable"
+    n = record.get("replicates") if isinstance(record, dict) else None
+    if not isinstance(n, int) or not design.R_BASE <= n <= design.R_MAX:  # JSON's true and false read as 1 and 0
+        return None, "unreadable"
+    return record, "reads"
+
+
+def design_table(data: bytes) -> list[dict]:
+    """The rows of `design/contexts.csv` from its bytes, read as `store.design_rows` reads the file."""
+    rows = list(csv.DictReader(_text(data)))
+    for r in rows:
+        r["replicate"], r["wave"], r["order"] = int(r["replicate"]), int(r["wave"]), int(r["order"])
+    return sorted(rows, key=lambda r: r["order"])
+
+
+def _rel(path: Path) -> str | None:
+    """A path by its place under the repository's root, as the registration names it; None outside it."""
+    try:
+        return Path(path).resolve().relative_to(paths.ROOT.resolve()).as_posix()
+    except ValueError:
+        return None
+
+
 def read_tables() -> dict:
-    """One reading of the tables the analysis rests on: every whole answer row, each context's attempts,
-    the replicate rule's record, the design's contexts, and how many rows of each public table have a
-    missing or extra column. `main` takes the main and strict analyses, the rule and the completion
-    check from this one reading, so a collection that runs meanwhile cannot give them two different
-    states."""
-    p = paths.DESIGN / "replicates.json"
-    (answers, cut_answers), (attempts, cut_attempts) = answer_table(), attempt_table()
-    record = json.loads(p.read_text()) if p.exists() else None
-    return {"answers": answers, "attempts": attempts, "record": record, "contexts": store.design_rows(),
-            "wrong_columns": {"answers": cut_answers, "attempts": cut_attempts}}  # fmt: skip
+    """One reading of every file the analysis rests on: every whole answer row, each context's attempts,
+    the replicate rule's record and whether its file reads, the design's contexts, the sealed runs'
+    jumps, how many rows of each public table have a missing or extra column, whether each table's
+    header is its registered one, and the SHA-256 of each file's bytes by its path from the root
+    (`read`). `main` takes the main and strict analyses, the rule, the completion check and the report
+    on the registration from this one reading, so a collection or an edit that lands meanwhile cannot
+    give them two different states."""
+    files = {"answers": paths.OUTPUTS / "answers.csv", "attempts": paths.OUTPUTS / "attempts.csv",
+             "record": paths.DESIGN / "replicates.json", "contexts": paths.DESIGN / "contexts.csv",
+             "reference": paths.DESIGN / "reference.json"}  # fmt: skip
+    data: dict = {}
+    for name, path in files.items():
+        try:
+            data[name] = path.read_bytes()
+        except FileNotFoundError:
+            if name not in ("attempts", "record"):  # the analysis cannot run without the others
+                raise
+            data[name] = None
+    (answers, cut_answers, header_answers) = answer_table(data=data["answers"])
+    (attempts, cut_attempts, header_attempts) = attempt_table(data["attempts"]) if data["attempts"] is not None else ({}, 0, True)
+    record, record_file = read_record(data["record"])
+    read = {rel: hashlib.sha256(data[name]).hexdigest() for name, path in files.items()
+            if data[name] is not None and (rel := _rel(path)) is not None}  # fmt: skip
+    return {"answers": answers, "attempts": attempts, "record": record, "record_file": record_file,
+            "contexts": design_table(data["contexts"]), "reference": json.loads(data["reference"]),
+            "wrong_columns": {"answers": cut_answers, "attempts": cut_attempts},
+            "wrong_header": {"answers": not header_answers, "attempts": not header_attempts}, "read": read}  # fmt: skip
 
 
 # What an answer row copies from its context's row of the design.
@@ -603,19 +710,16 @@ DESIGN_COLUMNS = ("file", "source_family", "family", "arm", "cell", "replicate",
 
 def table_agreement(answers: list[dict], attempts: dict, contexts: list[dict] | None = None) -> dict:
     """Whether the answers table holds exactly the passed attempts' answers: one row for each question at
-    each key of every attempt the attempts table marks passed, under the columns `design/contexts.csv`
-    (or `contexts`, rows read from it) gives its context, and no other row. `collect` writes both
-    tables from one state of the store and a passed attempt's answer never changes, so the two tables
-    agree exactly when they show one collection, whichever of them was read first."""
+    each key of every attempt the attempts table marks passed, whose context `design/contexts.csv` (or
+    `contexts`, rows read from it) holds, and no other row. `collect` writes both tables from one state
+    of the store and a passed attempt's answer never changes, so the two tables agree exactly when they
+    show one collection, whichever of them was read first. Whether each row carries its context's
+    design columns is a separate check (`rows_off_design`)."""
     contexts = {row["context"]: row for row in (store.design_rows() if contexts is None else contexts)}
     passed = {(c, str(a["attempt"])) for c, atts in attempts.items() for a in atts if a["state"] == "passed"}
     held: dict = defaultdict(Counter)
     for r in answers:
-        # A row whose design columns differ from its context's is not that context's answer: the analysis
-        # groups and counts answers by those columns.
-        row = contexts.get(r["context"])
-        own = row is not None and all(str(r[c]) == str(row[c]) for c in DESIGN_COLUMNS)
-        held[(r["context"], str(r["attempt"]))][(r["question"], r["key"]) if own else None] += 1
+        held[(r["context"], str(r["attempt"]))][(r["question"], r["key"])] += 1
     wrong = 0
     for c, a in passed:
         row = contexts.get(c)
@@ -623,6 +727,14 @@ def table_agreement(answers: list[dict], attempts: dict, contexts: list[dict] | 
         wrong += row is None or held.get((c, a)) != Counter((q, k) for q in QUESTIONS for k in keys)
     stray = sum(sum(n.values()) for at, n in held.items() if at not in passed)
     return {"passed_attempts": len(passed), "attempts_with_wrong_rows": wrong, "rows_without_attempt": stray}
+
+
+def rows_off_design(answers: list[dict], contexts: list[dict] | None = None) -> int:
+    """How many answer rows name no context of the design, or differ in a design column from their
+    context's row of `design/contexts.csv` (or `contexts`, rows read from it). Such a row is not its
+    context's answer: the analysis groups and counts answers by those columns."""
+    by_id = {row["context"]: row for row in (store.design_rows() if contexts is None else contexts)}
+    return sum((row := by_id.get(r["context"])) is None or any(str(r[c]) != str(row[c]) for c in DESIGN_COLUMNS) for r in answers)
 
 
 def replicates_used(record: dict | None) -> int:
@@ -665,34 +777,66 @@ def replicate_record(r: int, tables: dict | None = None) -> dict:
     }
 
 
+# What a run that raises leaves in place of its results: fixed words, so no earlier result stands beside it.
+UNREAD = ("The last run of `cutoff analyze` could not read its inputs and stopped before it wrote any result; "
+          "nothing here is a registered result.")  # fmt: skip
+RESULTS = ("results.md", "results.json")  # what `main` writes in outputs/
+
+
+def _unread() -> None:
+    """Replace each results file with the INTERIM note; a failure here never hides the run's own error."""
+    notes = {"results.md": f"# The three arms on Texas: results\n\n**INTERIM.** {UNREAD}\n",
+             "results.json": json.dumps({"complete": False, "interim": UNREAD}, indent=1) + "\n"}  # fmt: skip
+    for name in RESULTS:
+        try:
+            store.write_atomic(paths.OUTPUTS / name, notes[name])
+        except OSError:
+            pass
+
+
 def main() -> int:
-    reference = json.loads((paths.DESIGN / "reference.json").read_text())
-    # One reading of the public tables gives every number below: main, strict, the rule and the
-    # completion check never see two states, even when a collection runs meanwhile.
+    """Run the analysis and write `outputs/results.json` and `outputs/results.md`. A run that raises
+    first replaces both with the INTERIM note, so no earlier result stands as this run's."""
+    try:
+        return _main()
+    except BaseException:
+        _unread()
+        raise
+
+
+def _main() -> int:
+    # One reading of every file gives every number below: main, strict, the rule, the completion check
+    # and the report on the registration never see two states, even when a collection runs meanwhile.
     tables = read_tables()
+    reference = tables["reference"]
     r = replicates_used(tables["record"])
     result = analyze(select(tables["answers"], max_replicate=r), reference)
     strict = analyze(select(tables["answers"], max_replicate=r, strict=True), reference)
     result["replicates"] = r
     result["design"] = design_counts(r, tables["attempts"], tables["contexts"])
     result["replicate_rule"] = replicate_record(r, tables)
+    result["record_file"] = tables["record_file"]
     result["tables"] = table_agreement(tables["answers"], tables["attempts"], tables["contexts"])
+    result["rows_off_design"] = rows_off_design(tables["answers"], tables["contexts"])
     result["rows_with_wrong_columns"] = tables["wrong_columns"]
-    # Complete: no counted context stays open, every row of the two tables is whole, the answers table
-    # holds exactly the passed attempts' answers, and the number of contexts a share is the one on the
-    # rule's own record, which still agrees with the rule. Tables from two collections, a table cut
-    # inside a row, or a missing or edited record leave the run interim.
+    result["wrong_header"] = tables["wrong_header"]
+    # Complete: no counted context stays open, each table has its registered header and every row of it
+    # is whole, the answers table holds exactly the passed attempts' answers, each under its context's
+    # design columns, and the number of contexts a share is the one on the rule's own record, which
+    # still agrees with the rule. Tables from two collections, a table cut inside a row or under another
+    # header, or a missing, unreadable or edited record leave the run interim.
     rule, agree = result["replicate_rule"], result["tables"]
-    rows_agree = not agree["attempts_with_wrong_rows"] and not agree["rows_without_attempt"]
-    whole = not any(result["rows_with_wrong_columns"].values())
+    rows_agree = not agree["attempts_with_wrong_rows"] and not agree["rows_without_attempt"] and not result["rows_off_design"]
+    whole = not any(result["rows_with_wrong_columns"].values()) and not any(result["wrong_header"].values())
     record_stands = rule["recorded"] is not None and rule["agree"] and rule["used"] == rule["recorded"]
     result["complete"] = result["design"]["open"] == 0 and rows_agree and whole and record_stands
-    for key in ("replicates", "design", "replicate_rule", "tables", "rows_with_wrong_columns", "complete"):
+    for key in ("replicates", "design", "replicate_rule", "record_file", "tables", "rows_off_design", "rows_with_wrong_columns",
+                "wrong_header", "complete"):  # fmt: skip
         strict[key] = result[key]
     # The registration's own check reads the same tables to see whether any context went out; here this
-    # run's one reading says so.
+    # run's one reading says so. It judges each registered file this run read by the bytes it read.
     sent = bool(tables["answers"] or tables["attempts"] or any(tables["wrong_columns"].values()))
-    reg = registration.changes(sent=sent)
+    reg = registration.changes(sent=sent, read=tables["read"])
     paths.OUTPUTS.mkdir(exist_ok=True)
     (paths.OUTPUTS / "results.json").write_text(json.dumps({"registration": reg, "main": result, "strict": strict}, indent=1) + "\n")
     text = report(result, strict, reg)

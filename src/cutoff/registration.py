@@ -11,9 +11,17 @@ gone, the path and the word "removed"), so a record for one change does not cove
 
 The local check parses the whole OpenTimestamps proof, needs a calendar's pending receipt or a Bitcoin
 attestation in it, and compares its SHA-256 to the list (`stamped_digest`). A pending attestation
-counts as a calendar's receipt only when its URI is an https address with a host (`_receipt`). The
-report names each kind the proof holds (`attestations`). The check contacts no calendar and reads no
-Bitcoin block: calendar and Bitcoin verification are separate.
+counts as a calendar's receipt only when its URI is an https address with a host (`_receipt`). A file
+that does not parse as a proof of a SHA-256 gets one fixed problem (`NO_PROOF`), and a proof of a
+SHA-256 that holds neither a receipt nor a Bitcoin attestation gets another (`NO_ATTESTATION`). The
+report names each Bitcoin block and counts the calendars' receipts and the attestations that count
+for nothing: a pending one without an https address and a host, or one of any other kind
+(`attestations`). The check contacts no calendar and reads no Bitcoin block: calendar and Bitcoin
+verification are separate.
+
+A caller that has read a registered file already (`cutoff analyze` reads `design/contexts.csv` and
+`design/reference.json`) hands `changes` the SHA-256 of the bytes it read, and `changes` judges the
+file by those bytes without reading it again, so its report describes the bytes the caller used.
 
 Before the stamp the repository holds neither the list nor its proof, and `changes` reports that as no
 fault. Once a public table shows that a context went out (`dispatched`), a missing list is a fault,
@@ -45,6 +53,8 @@ STIMULUS = ("briefs/grid.md", "briefs/alone.md", "briefs/told.md", "design/promp
             "design/files.json", "design/sandbox.json")  # fmt: skip
 NO_LIST = "no registration: prereg/registration/SHA256SUMS is missing"
 SENT_WITHOUT_A_LIST = "outputs/ lists contexts that went out, and dispatch sends none without the list and its proof"
+NO_PROOF = "SHA256SUMS.ots does not read as an OpenTimestamps proof of a SHA-256"
+NO_ATTESTATION = "SHA256SUMS.ots holds neither a calendar's receipt at an https address with a host nor a Bitcoin attestation"
 
 
 def sha(path) -> str:
@@ -100,23 +110,33 @@ def _receipt(attestation) -> bool:
 
 def _held(proof: DetachedTimestampFile) -> dict:
     found = [attestation for _, attestation in proof.timestamp.all_attestations()]
-    return {"pending": sum(_receipt(a) for a in found),
-            "bitcoin": sorted({a.height for a in found if isinstance(a, BitcoinBlockHeaderAttestation)})}  # fmt: skip
+    bitcoin = [a for a in found if isinstance(a, BitcoinBlockHeaderAttestation)]
+    pending = sum(_receipt(a) for a in found)
+    return {"pending": pending, "bitcoin": sorted({a.height for a in bitcoin}), "other": len(found) - pending - len(bitcoin)}
 
 
 def attestations() -> dict | None:
-    """What the proof holds: how many calendars' pending receipts, and the Bitcoin blocks that attest it.
-    None when the proof does not parse."""
+    """What the proof holds: how many calendars' pending receipts, the Bitcoin blocks that attest it, and
+    how many other attestations, which count for nothing. None when the proof does not parse."""
     proof = _proof()
     return None if proof is None else _held(proof)
 
 
+def _sha256_proof() -> DetachedTimestampFile | None:
+    """The proof when it parses as a proof of a SHA-256, else None."""
+    proof = _proof()
+    return proof if proof is not None and isinstance(proof.file_hash_op, OpSHA256) else None
+
+
+def _attested(proof: DetachedTimestampFile) -> bool:
+    held = _held(proof)
+    return bool(held["pending"] or held["bitcoin"])
+
+
 def stamped_digest() -> str | None:
     """The digest in a well-formed SHA-256 proof with a calendar or Bitcoin attestation."""
-    proof = _proof()
-    if proof is None or not isinstance(proof.file_hash_op, OpSHA256) or not any(_held(proof).values()):
-        return None
-    return proof.file_digest.hex()
+    proof = _sha256_proof()
+    return proof.file_digest.hex() if proof is not None and _attested(proof) else None
 
 
 def stamp_problems() -> list[str]:
@@ -125,9 +145,12 @@ def stamp_problems() -> list[str]:
         return [NO_LIST]
     if not (REGISTRATION / "SHA256SUMS.ots").exists():
         return ["the registration has no OpenTimestamps stamp (SHA256SUMS.ots)"]
-    digest = stamped_digest()
-    if digest is None:
-        return ["SHA256SUMS.ots does not read as an OpenTimestamps proof of a SHA-256"]
+    proof = _sha256_proof()
+    if proof is None:
+        return [NO_PROOF]
+    if not _attested(proof):
+        return [NO_ATTESTATION]
+    digest = proof.file_digest.hex()
     if digest != sha(REGISTRATION / "SHA256SUMS"):
         return ["SHA256SUMS differs from the list its OpenTimestamps proof stamps"]
     return []
@@ -163,7 +186,11 @@ def manifest() -> dict[str, str]:
     return out
 
 
-def _state(rel: str, digest: str) -> str | None:
+def _state(rel: str, digest: str, held: str | None = None) -> str | None:
+    """Whether a listed file is missing or changed, judged by `held`, the SHA-256 of the bytes a caller
+    read already, when it gives one."""
+    if held is not None:
+        return "changed" if held != digest else None
     p = paths.ROOT / rel
     if not p.is_file():
         return "missing"
@@ -203,10 +230,12 @@ def dispatched() -> bool:
     return False
 
 
-def changes(sent: bool | None = None) -> dict:
+def changes(sent: bool | None = None, read: dict[str, str] | None = None) -> dict:
     """Every registered file that differs from the stamped list, with the deviation records naming it.
     `sent` says whether any context went out, for a caller that has read the public tables already;
-    without it, `dispatched` reads them."""
+    without it, `dispatched` reads them. `read` gives, by path from the root, the SHA-256 of each file
+    the caller has read already: such a file is judged by those bytes and never read again."""
+    read = read or {}
     if not (REGISTRATION / "SHA256SUMS").exists():
         # A proof without its list means someone removed the list: that is a change, not a clean slate.
         # So does a context that went out, since dispatch sends none without the list and its proof.
@@ -217,7 +246,7 @@ def changes(sent: bool | None = None) -> dict:
         return {"registered": False, "stamped": False, "stamp_problems": problems, "changed": []}
     records = [(p, p.read_text(errors="replace")) for p in deviation_records()]
     listed = manifest()
-    found = {rel: _state(rel, digest) for rel, digest in listed.items()}
+    found = {rel: _state(rel, digest, read.get(rel)) for rel, digest in listed.items()}
     found.update({rel: "unlisted" for rel in scope() if rel not in listed})  # added after the stamp
     changed = []
     for rel, state in sorted(found.items()):
@@ -225,7 +254,7 @@ def changes(sent: bool | None = None) -> dict:
             continue
         # A record covers this change when it names the file and its present hash (or, for a file that
         # is gone, the file alone).
-        mark = "removed" if state == "missing" else sha(paths.ROOT / rel)[:12]
+        mark = "removed" if state == "missing" else (read.get(rel) or sha(paths.ROOT / rel))[:12]
         named_in = [f"prereg/{p.name}" for p, text in records if rel in text and mark in text]
         changed.append({"file": rel, "state": state, "deviations": named_in})
     problems = stamp_problems()
@@ -265,6 +294,9 @@ def describe(ch: dict) -> list[str]:
                  "attestation yet, so nothing in the proof dates the list yet (checked offline; no calendar asked)."]  # fmt: skip
     else:
         lines = ["Registration: NOT STAMPED: " + "; ".join(ch.get("stamp_problems") or ["no proof"]) + "."]
+    if other := held.get("other"):
+        lines.append(f"The proof also holds {other} attestation{'s' if other != 1 else ''} that count{'s' if other == 1 else ''} "
+                     "for nothing: neither a Bitcoin attestation nor a calendar's receipt at an https address with a host.")  # fmt: skip
     if not ch["changed"]:
         return lines + ["Every registered file matches the list, and the list covers every registered file."]
     n = len(ch["changed"])

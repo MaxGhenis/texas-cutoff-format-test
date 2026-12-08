@@ -31,7 +31,7 @@ Margin 5 points; 16 evidence files; grid jumps assumed to vary as much as sqrt(S
 | 12 | 4 | 3 | 2.64 | 0.11 | 7.8 |
 | 12 | 4 | 6 | 2.00 | 0.55 | 5.9 |
 
-The registered rule asks for a standard error of at most 1.65 points (an 80% chance that equivalence shows when the arms agree), from within-file noise alone. More contexts cannot shrink the spread of the true difference across files.
+The registered rule asks for a standard error of at most 1.65 points (an 80% chance that equivalence shows when the arms agree), from within-file noise alone. More contexts cannot shrink the spread of the true difference across files. At that error, under the same approximation and with the two primary differences varying independently, Holm's adjustment leaves each primary a 74% chance of a verdict of equivalent and both a 61% chance.
 
 ## What the sealed runs suggest
 

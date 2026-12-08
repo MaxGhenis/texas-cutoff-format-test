@@ -8,7 +8,10 @@ standard error with r contexts a cell is
     sqrt( ( (S * sd_cell^2 + sd_grid^2) / (2 r) + sd_files^2 ) / 16 ),   S = sum of squared weights = 1.989.
 
 The table gives that standard error, the chance that the equivalence test passes when the arms truly
-agree, and the smallest true difference the two-sided test finds four times in five. `sealed_spread`
+agree, and the smallest true difference the two-sided test finds four times in five. At the rule's
+threshold error it also gives, under the same normal approximation, the chance that each primary gets
+a verdict of equivalent after Holm's adjustment and that both do, when the two primary differences
+vary independently and the arms agree on every file (`holm_equivalence_power`). `sealed_spread`
 adds the one piece of data the plan can lean on: how much the sealed runs' own answers varied across
 runs, which mixes context noise with differences in research and so bounds `sd_cell` from above.
 """
@@ -33,10 +36,21 @@ def standard_error(sd_cell: float, sd_grid: float, sd_files: float, r: int, n_fi
     return math.sqrt((within + sd_files**2) / n_files)
 
 
-def equivalence_power(se: float, margin: float, n_files: int = design.N_FILES) -> float:
-    """The chance both one-sided tests reject at 5% when the true difference is zero (normal
+def equivalence_power(se: float, margin: float, n_files: int = design.N_FILES, *, alpha: float = 0.05) -> float:
+    """The chance both one-sided tests reject at `alpha` (5%) when the true difference is zero (normal
     approximation around the t critical value)."""
-    return max(0.0, 2 * stats.norm.cdf(margin / se - stats.t.ppf(0.95, n_files - 1)) - 1)
+    return max(0.0, 2 * stats.norm.cdf(margin / se - stats.t.ppf(1 - alpha, n_files - 1)) - 1)
+
+
+def holm_equivalence_power(se: float, margin: float, n_files: int = design.N_FILES) -> tuple[float, float]:
+    """The chance that one primary gets a verdict of equivalent after Holm's adjustment of two equivalence
+    tests at 5%, and the chance that both do, when both primaries have standard error `se`, their
+    differences vary independently and the arms agree on every file. Holm passes the test with the
+    smaller p-value when it lies below 2.5%, and the other when it also lies below 5%; so one primary
+    passes when its own test passes at 2.5%, or passes at 5% while the other passes at 2.5%. Each test
+    passes at a level with the chance `equivalence_power` gives."""
+    at5, at25 = equivalence_power(se, margin, n_files), equivalence_power(se, margin, n_files, alpha=0.025)
+    return at25 + (at5 - at25) * at25, at5**2 - (at5 - at25) ** 2
 
 
 def detectable(se: float, n_files: int = design.N_FILES) -> float:
@@ -81,11 +95,15 @@ def table() -> str:
                 lines.append(
                     f"| {sd_cell:g} | {sd_files:g} | {r} | {se:.2f} | {equivalence_power(se, margin):.2f} | {detectable(se):.1f} |"
                 )
+    threshold = design.required_se("ercot_pause_lifted")
+    each, both = holm_equivalence_power(threshold, margin)
     lines += [
         "",
-        f"The registered rule asks for a standard error of at most {design.required_se('ercot_pause_lifted'):.2f} points "
+        f"The registered rule asks for a standard error of at most {threshold:.2f} points "
         "(an 80% chance that equivalence shows when the arms agree), from within-file noise alone. More contexts "
-        "cannot shrink the spread of the true difference across files.",
+        "cannot shrink the spread of the true difference across files. At that error, under the same approximation "
+        "and with the two primary differences varying independently, Holm's adjustment leaves each primary a "
+        f"{each:.0%} chance of a verdict of equivalent and both a {both:.0%} chance.",
         "",
         "## What the sealed runs suggest",
         "",

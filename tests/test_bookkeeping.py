@@ -175,9 +175,9 @@ def test_the_analysis_reports_changed_files_and_never_a_clean_bill_without_a_lis
 @pytest.mark.parametrize(
     "attestations, held, words",
     [
-        ((PendingAttestation("https://mock.invalid"),), {"pending": 1, "bitcoin": []}, "only a calendar's pending receipt"),
-        ((BitcoinBlockHeaderAttestation(900001),), {"pending": 0, "bitcoin": [900001]}, "a Bitcoin attestation at block 900001"),
-        ((PendingAttestation("https://mock.invalid"), BitcoinBlockHeaderAttestation(900001)), {"pending": 1, "bitcoin": [900001]},
+        ((PendingAttestation("https://mock.invalid"),), {"pending": 1, "bitcoin": [], "other": 0}, "only a calendar's pending receipt"),
+        ((BitcoinBlockHeaderAttestation(900001),), {"pending": 0, "bitcoin": [900001], "other": 0}, "a Bitcoin attestation at block 900001"),
+        ((PendingAttestation("https://mock.invalid"), BitcoinBlockHeaderAttestation(900001)), {"pending": 1, "bitcoin": [900001], "other": 0},
          "a Bitcoin attestation at block 900001"),
     ],
 )

@@ -26,6 +26,7 @@ from cutoff.jump import BINARY, QUESTIONS, SCALE
 RUNS_ONCE = ("The registered analysis runs once, when no context stays open, the answer and attempt tables are whole and "
              "agree, and the rule's record stands; nothing below is a registered result.")  # fmt: skip
 NO_PROOF = "SHA256SUMS.ots does not read as an OpenTimestamps proof of a SHA-256"
+NO_ATTESTATION = "SHA256SUMS.ots holds neither a calendar's receipt at an https address with a host nor a Bitcoin attestation"
 
 
 def write_attempts(states=None):
@@ -304,8 +305,11 @@ def test_answer_rows_whose_design_columns_differ_from_the_design_leave_the_run_i
     write_public([{**r, "replicate": 9} if r["context"] in edited else r for r in rows])
     out, text = run_main()
     assert out["contexts"] == 1230 and out["design"]["passed"] == 1248 and out["design"]["open"] == 0
-    assert out["tables"] == {"passed_attempts": 1248, "attempts_with_wrong_rows": 18, "rows_without_attempt": 0}
-    assert out["complete"] is False and "the answer and attempt tables disagree (18 passed attempts" in interim(text).lower()
+    # Round 7: the rows are all there, under the wrong design columns, and the sentence says so as its own reason.
+    assert out["tables"] == {"passed_attempts": 1248, "attempts_with_wrong_rows": 0, "rows_without_attempt": 0}
+    assert out["rows_off_design"] == 18 * len(QUESTIONS)
+    assert out["complete"] is False
+    assert interim(text) == f"**INTERIM.** 54 answer rows differ from their context's design columns in design/contexts.csv. {RUNS_ONCE}"
 
 
 @pytest.mark.parametrize(
@@ -320,7 +324,9 @@ def test_table_agreement_checks_each_design_column_of_an_answer_row(column, valu
     victim = "opus-1.sol.alone.dem_53.0.r1"
     assert all(r[column] != value for r in rows if r["context"] == victim)
     edited = [{**r, column: value} if r["context"] == victim else r for r in rows]
-    assert A.table_agreement(edited, attempts) == {"passed_attempts": 18, "attempts_with_wrong_rows": 1, "rows_without_attempt": 0}
+    # Round 7: the design columns are their own check; the rows still stand in for their attempt's answers.
+    assert A.rows_off_design(rows) == 0 and A.rows_off_design(edited) == len(QUESTIONS)
+    assert A.table_agreement(edited, attempts) == {"passed_attempts": 18, "attempts_with_wrong_rows": 0, "rows_without_attempt": 0}
 
 
 # -------------------------------------------------------------------------------------------- the proof
@@ -363,9 +369,11 @@ def test_dispatch_refuses_a_proof_with_no_receipt_or_with_bytes_after_it(ready, 
         mock_stamp()
         assert registration.stamp_problems() == []
         ots.write_bytes(ots.read_bytes() + b"\x00" if proof == "a byte after the proof" else ots.read_bytes() * 2)
-    assert registration.stamped_digest() is None and registration.stamp_problems() == [NO_PROOF]
+    # Round 7: a proof of a SHA-256 that holds no receipt and no Bitcoin attestation gets its own problem.
+    problem = NO_ATTESTATION if proof in NO_RECEIPT or proof == "only an attestation of an unknown type" else NO_PROOF
+    assert registration.stamped_digest() is None and registration.stamp_problems() == [problem]
     assert cli.main(["registration", "--check"]) == 1
-    assert f"Registration: NOT STAMPED: {NO_PROOF}." in capsys.readouterr().out
+    assert f"Registration: NOT STAMPED: {problem}." in capsys.readouterr().out
     assert dispatch.main() == 1 and ready == []
     out = capsys.readouterr().out
     assert out.startswith("refusing to dispatch: ") and "sent" not in out
@@ -377,15 +385,15 @@ def test_dispatch_refuses_a_proof_with_no_receipt_or_with_bytes_after_it(ready, 
 def test_a_pending_attestation_with_an_https_uri_and_a_host_is_a_receipt(uri):
     write_manifest(registration.STIMULUS)
     mock_stamp(PendingAttestation(uri))
-    assert registration.attestations() == {"pending": 1, "bitcoin": []} and registration.stamp_problems() == []
+    assert registration.attestations() == {"pending": 1, "bitcoin": [], "other": 0} and registration.stamp_problems() == []
 
 
 def test_a_pending_attestation_that_names_no_calendar_counts_for_nothing_beside_a_bitcoin_one():
     write_manifest(registration.STIMULUS)
     mock_stamp(PendingAttestation(""), PendingAttestation("https://mock.invalid"), BitcoinBlockHeaderAttestation(900001))
-    assert registration.attestations() == {"pending": 1, "bitcoin": [900001]} and registration.stamp_problems() == []
+    assert registration.attestations() == {"pending": 1, "bitcoin": [900001], "other": 1} and registration.stamp_problems() == []
     mock_stamp(PendingAttestation(""), BitcoinBlockHeaderAttestation(900001))
-    assert registration.attestations() == {"pending": 0, "bitcoin": [900001]} and registration.stamp_problems() == []
+    assert registration.attestations() == {"pending": 0, "bitcoin": [900001], "other": 1} and registration.stamp_problems() == []
 
 
 HOLDS = "Registration: the list matches its OpenTimestamps proof, which holds "
