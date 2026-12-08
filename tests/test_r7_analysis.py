@@ -9,6 +9,7 @@ import builtins
 import csv
 import io
 import json
+import os
 import shutil
 from collections import Counter
 from pathlib import Path
@@ -179,9 +180,17 @@ def test_after_the_stamp_main_opens_each_file_once(monkeypatch, isolated_store):
             opened[Path(file).name] += 1
         return real(file, mode, *args, **kwargs)
 
+    real_os_open = os.open
+
+    def counting_os(file, flags, *args, **kwargs):
+        if not flags & (os.O_WRONLY | os.O_RDWR):
+            opened[Path(file).name] += 1
+        return real_os_open(file, flags, *args, **kwargs)
+
     with monkeypatch.context() as m:
         m.setattr(builtins, "open", counting)
         m.setattr(io, "open", counting)  # pathlib opens through io.open
+        m.setattr(os, "open", counting_os)  # `analysis.load_record` opens the record without waiting on a FIFO
         out, text = run_main()
     assert out["complete"] is True and "Every registered file matches the list, and the list covers every registered file." in text
     names = ("answers.csv", "attempts.csv", "replicates.json", "contexts.csv", "reference.json")

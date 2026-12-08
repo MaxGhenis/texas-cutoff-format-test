@@ -36,10 +36,11 @@ in review (`design_counts`, from the public tables), each table's header is its 
 passed (`table_agreement`), every answer row carries its context's columns of `design/contexts.csv`
 (`rows_off_design`) and a finite value in its question's registered range (`in_range`; a row that does
 not counts for nothing), no context holds more than one passed attempt (`passed_twice`), and the
-replicate rule's record exists, still agrees with the rule on wave 1's answers (`replicate_record`) and
-gives the number of contexts a share the analysis counts. A `design/replicates.json` that is not UTF-8
-with no byte-order mark, does not read as JSON with no NaN or infinity at any depth, or holds no integer
-"replicates" from 3 to 6, or a folder in its place, counts as a missing record (`read_record`,
+replicate rule's record exists, still agrees with the rule on wave 1's rows that count, each in range and
+from its context's first passed attempt (`replicate_record`, `rows_that_count`), and gives the number of
+contexts a share the analysis counts. A `design/replicates.json` that is not UTF-8 with no byte-order
+mark, does not read as JSON with no NaN or infinity at any depth, or holds no integer "replicates" from 3
+to 6, or anything there that is not a regular file, counts as a missing record (`read_record`,
 `load_record`, which dispatch uses too). `main` reads each file once (`read_tables`), takes every
 number from that reading, and hands the registration check the SHA-256 of the bytes it read, so the
 report on the registration describes the same bytes. It labels any other run INTERIM and names each
@@ -65,6 +66,8 @@ import hashlib
 import io
 import json
 import math
+import os
+import stat
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -115,9 +118,9 @@ SLACK = 1e-9
 
 
 def in_range(row: dict) -> bool:
-    """Whether an answer row's value is a finite number in its question's registered range (`RANGE`): NaN,
-    Infinity and -Infinity fail both comparisons. A row of a question outside the design has no range and
-    passes here; `table_agreement` counts it."""
+    """Whether an answer row's value is a finite number in its question's registered range (`RANGE`).
+    NaN fails both comparisons; an infinity fails one. A row of a question outside the design has no range
+    and passes here; `table_agreement` counts it."""
     bounds = RANGE.get(row["question"])
     return bounds is None or bounds[0] - SLACK <= row["value"] <= bounds[1] + SLACK
 
@@ -732,13 +735,24 @@ def read_record(data: bytes | None) -> tuple[dict | None, str]:
 def load_record(path: Path | None = None) -> tuple[dict | None, str, bytes | None]:
     """`design/replicates.json` (or `path`) read once and decoded by `read_record`: the record, whether the
     file is missing, reads or is unreadable, and the bytes read (None when none were). With no file there
-    the record is missing; a folder, or a file that cannot be opened, is unreadable. It never raises."""
+    the record is missing. Anything there that is not a regular file (a folder, a FIFO, a device), or a file
+    that cannot be opened, is unreadable, and no byte of it is read. It opens without waiting for a FIFO's
+    writer, so it never blocks, and it never raises."""
     try:
-        data = (paths.DESIGN / "replicates.json" if path is None else path).read_bytes()
+        fd = os.open(paths.DESIGN / "replicates.json" if path is None else path, os.O_RDONLY | os.O_NONBLOCK)
     except FileNotFoundError:
         return None, "missing", None
     except OSError:
         return None, "unreadable", None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None, "unreadable", None
+        with open(fd, "rb", closefd=False) as fh:
+            data = fh.read()
+    except OSError:
+        return None, "unreadable", None
+    finally:
+        os.close(fd)
     return (*read_record(data), data)
 
 
@@ -842,17 +856,31 @@ def design_counts(r: int, attempts: dict | None = None, contexts: list[dict] | N
     return counts
 
 
+def rows_that_count(answers: list[dict], attempts: dict) -> list[dict]:
+    """The answer rows the replicate rule counts when the analysis recomputes it: each with a value in its
+    question's registered range (`in_range`) and from its context's first attempt that the attempts table
+    (`attempts`, {context: [{attempt, state}]}) marks passed. So a context passed twice counts once, as it
+    did when the rule's gate let its record through, and a row of no passed attempt counts for nothing: a bad
+    value keeps the run interim for its own reason alone, not also for a record that seems to disagree."""
+    first = {}
+    for context, atts in attempts.items():
+        passed = [a["attempt"] for a in atts if a["state"] == "passed"]
+        if passed:
+            first[context] = passed[0]
+    return [row for row in answers if in_range(row) and first.get(row["context"]) == row["attempt"]]
+
+
 def replicate_record(r: int, tables: dict | None = None) -> dict:
     """The number of contexts a share this analysis uses, beside what the rule's record says and what
-    the rule gives on wave 1's answers now, all from `tables` (`read_tables`). They agree unless someone
-    skipped the rule or edited its record."""
+    the rule gives now on wave 1's rows that count (`rows_that_count`), all from `tables` (`read_tables`).
+    They agree unless someone skipped the rule or edited its record."""
     tables = read_tables() if tables is None else tables
     recorded, attempts = tables["record"], tables["attempts"]
     wave1 = [row for row in tables["contexts"] if row["wave"] == 1 and row["replicate"] <= design.R_BASE]
     states = [store.summary({"context": row["context"], "attempts": attempts.get(row["context"], [])})["status"] for row in wave1]
     ran = any(attempts.get(row["context"]) for row in wave1)
     finished = ran and not any(s in ("due", "live", "review") for s in states)
-    now = rule_now(tables["answers"])[0] if finished else None
+    now = rule_now(rows_that_count(tables["answers"], attempts))[0] if finished else None
     return {
         "used": r,
         "recorded": recorded["replicates"] if recorded else None,
