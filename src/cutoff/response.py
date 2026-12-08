@@ -205,10 +205,16 @@ def _scenario_problems(scenario: dict | None, cell: float) -> list[str]:
 
 FIRST_NAMES = {"hinojosa": ("gina",), "abbott": ("greg", "gregory")}
 PARTY = {"hinojosa": ("d", "dem", "democrat", "democratic"), "abbott": ("r", "rep", "gop", "republican")}
-# The same titles count for both candidates, so neither one's cells fail more often for a title: the
-# office at stake, won or held ("Governor", "Gov.-elect"), Hinojosa's seat ("State Rep."), honorifics,
-# and the state ("Texas Gov."). Inside parentheses "Rep." is Abbott's party ("(Rep.)", "(R-TX)");
-# outside them it is the seat, a title, so it may stand before the name and never after it.
+# Titles may stand before the name and never after it: the office at stake, won or held ("Governor",
+# "Gov.-elect"), "State", "Representative" and honorifics. The state (STATE) may stand before the name, in a
+# label's parentheses after the label ("(D-TX)"), or right after a label outside parentheses that follows the
+# name (", D-TX"). A word of a candidate's own party (PARTY) is that candidate's label wherever it stands, in
+# or out of parentheses, before or after the name. So "rep" is Abbott's label everywhere and never his title.
+# For Hinojosa "rep" is no label: in parentheses it is the rival's party and fails; outside them it is her
+# seat ("State Rep."), a title, so it may stand before her name only. Every other title, the state and the
+# labels count the same for both candidates. The seat is the one difference between counterpart forms:
+# "Rep." before Hinojosa's name passes as her office, while "Dem." before Abbott's name names no office, is
+# the rival's label, and fails.
 TITLES = ("gov", "governor", "elect", "state", "rep", "representative", "mr", "ms", "mrs", "dr")
 STATE = ("tx", "texas")
 PLAIN = re.compile(r"[A-Za-z\s.,()'-]*")
@@ -235,12 +241,17 @@ def _winner_words(winner: str) -> list[tuple[str, bool]] | None:
 
 
 def names_winner(winner, surname: str) -> bool:
-    """Whether `winner` is the candidate's surname or first name and surname, case, spacing and plain
-    punctuation aside. Titles may stand before the name, and the candidate's own party label, one before
-    and one after it: in parentheses, with or without the state ("(D-TX)", "(Rep.)"), or outside them
-    as a word that is no title ("Democratic", "GOP"), with the state after it when it follows the name.
-    Nothing else may, and the text may hold only letters, spaces and . , ( ) ' -. "Hinojosa did not win",
-    "(Rep.) Gina Hinojosa" and "Hinojosa?" name no winner."""
+    """Whether `winner` is the candidate's surname, or first name and surname, case, spacing and plain
+    punctuation aside. Before the name may stand titles (TITLES), the state (STATE) and at most one own
+    party label; after it, at most one own party label and nothing else. The label is any word of the
+    candidate's own party (PARTY): in parentheses, alone or with the state ("(D-TX)", "(Rep.)"), or outside
+    them ("Democratic", "Rep."), where the state may follow it after the name (", R-TX"). So "Greg Abbott,
+    Rep." passes like "Gina Hinojosa, Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic
+    Gina Hinojosa". For Hinojosa "Rep." is no label: outside parentheses it is her seat, a title, so "Rep.
+    Gina Hinojosa" passes and "Gina Hinojosa, Rep." fails; inside them it is the rival's party, so "(Rep.)
+    Gina Hinojosa" fails. The counterpart of "Rep. Gina Hinojosa", "Dem. Greg Abbott", fails: the one
+    difference between the two candidates. The text may hold only letters, spaces and . , ( ) ' -, so
+    "Hinojosa?" names no winner, and neither does "Hinojosa did not win"."""
     if not isinstance(winner, str) or not PLAIN.fullmatch(winner):
         return False
     words = _winner_words(winner)
@@ -252,7 +263,7 @@ def names_winner(winner, surname: str) -> bool:
         before = before[:-1]
 
     def own_label(word: tuple[str, bool]) -> bool:
-        return word[0] in PARTY[surname] and (word[1] or word[0] not in TITLES)
+        return word[0] in PARTY[surname]  # in or out of parentheses: Abbott's "Rep." is his label
 
     if sum(map(own_label, before)) > 1:
         return False
@@ -373,11 +384,13 @@ def _loads(text: str) -> tuple[object, list[dict]]:
 
 
 def extract_json(text: str, repairs: list | None = None, repair: bool = True) -> dict:
-    """The answer in a final message: its last fenced block that names a "nodes" key, whatever the
-    block's tag; with no such block, the outermost object. Only that one block counts: when it does
-    not parse, the answer fails, and no earlier block stands in for it. With `repair`, a block that
-    parses only without its trailing commas is read without them. Read either way, a block fails when
-    an object in it names a key twice or it nests deeper than `MAX_DEPTH`."""
+    """The answer in a final message: its last fenced block whose text holds "nodes" in quotes, whatever
+    the block's tag; with no such block, the text from the first "{" to the last "}". A block that spells
+    the key with an escape ("node\\u0073") is not chosen, so an earlier block that writes it plainly is
+    read instead. Only the chosen block counts: when it does not parse, the answer fails, and no earlier
+    block stands in for it. With `repair`, a block that parses only without its trailing commas is read
+    without them. Read either way, a block fails when an object in it names a key twice or it nests
+    deeper than `MAX_DEPTH`."""
 
     def load(t: str) -> tuple[object, list[dict]]:
         try:

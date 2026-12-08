@@ -485,20 +485,21 @@ def test_the_winner_must_be_the_surname_or_full_name_and_nothing_else(winner, ok
         ("Rep. Gina Hinojosa", "hinojosa", True), ("Rep. Greg Abbott", "abbott", True),
         ("Dem. Gina Hinojosa", "hinojosa", True), ("Dem. Greg Abbott", "abbott", False),
         ("GOP Gov. Greg Abbott", "abbott", True), ("GOP Gina Hinojosa", "hinojosa", False),
-        ("Gina Hinojosa, Rep.", "hinojosa", False), ("Greg Abbott, Rep.", "abbott", False),
+        ("Gina Hinojosa, Rep.", "hinojosa", False), ("Greg Abbott, Rep.", "abbott", True),
         ("Texas Gov. Greg Abbott", "abbott", True), ("Texas Gov.-elect Gina Hinojosa", "hinojosa", True),
         ("Gina Hinojosa (D) (R)", "hinojosa", False), ("Gina Hinojosa (Governor)", "hinojosa", False),
         ("Gina Hinojosa ((D))", "hinojosa", False), ("Gina Hinojosa (D", "hinojosa", False),
     ],
 )  # fmt: skip
 def test_a_party_label_in_parentheses_differs_from_the_title_rep(winner, surname, ok):
-    """Inside parentheses "Rep." marks Abbott's party; outside them it is the seat Hinojosa holds, a title
-    for both candidates. A party word may stand before the titles."""
+    """Inside parentheses "Rep." marks Abbott's party. Outside them it is Hinojosa's seat, a title before
+    her name only, and Abbott's own label anywhere. A party word may stand before the titles."""
     assert R.names_winner(winner, surname) is ok
 
 
 # Party labels in pairs, (Hinojosa's, Abbott's). {p} takes one inside parentheses and {w} one outside them,
-# where "Rep." is a title and no label; {P} and {W} take the rival's label of the same pair.
+# leaving out "Rep.", Hinojosa's seat and Abbott's label there (tests/test_r3_response.py checks every party
+# word); {P} and {W} take the rival's label of the same pair.
 LABELS_IN_PARENS = (("D", "R"), ("Dem.", "Rep."), ("Dem", "Rep"), ("Democrat", "Republican"), ("Democratic", "GOP"))
 LABELS_OUTSIDE = (("D", "R"), ("Dem", "GOP"), ("Democrat", "Republican"), ("Democratic", "Republican"))
 FIRST = {"hinojosa": ("Gina",), "abbott": ("Greg", "Gregory")}
@@ -511,11 +512,11 @@ WINNER_FORMS = (
     ("{name} ({p})", True, False), ("{first} {name} ({p}-TX)", True, False), ("({p}) {first} {name}", True, False),
     ("({p}-TX) {first} {name}", True, False), ("{first} {name}, {w}", True, False),
     ("{first} {name}, {w}-TX", True, False), ("{w} {first} {name}", True, False),
-    ("{w} State Rep. {first} {name}", True, False), ("State Rep. {w} {first} {name}", True, False),
+    ("{w} State Representative {first} {name}", True, False), ("State Representative {w} {first} {name}", True, False),
     ("{w} Gov.-elect {first} {name} ({p})", True, False), ("Gov. {first} {name} ({p})", True, False),
-    ("Rep. {first} {name} ({p})", True, False), ("({p}) Rep. {first} {name}", True, False),
+    ("Rep. {first} {name} ({p})", True, False), ("({p}) Representative {first} {name}", True, False),
     ("({P}) {w} {first} {name}", False, False), ("{w} {first} {name} ({P})", False, False),
-    ("{first} {name}, Rep.", False, False), ("{first} {name} Rep.", False, False),
+    ("{first} {name}, Representative", False, False), ("{first} {name} Representative", False, False),
     ("not {name}", False, False), ("{name} did not win", False, False), ("{name} ({p}) did not win", False, False),
     ("{name} wins", False, False), ("{name}?", False, False), ("{name}'s opponent", False, False),
     ("{name} (1)", False, False), ("{first}", False, False), ("{name} {name}", False, False),
@@ -527,7 +528,7 @@ WINNER_FORMS = (
 def test_the_winner_rule_treats_both_candidates_alike(form, own, other):
     """Each wording, written for either candidate with that candidate's party label or the rival's, gets
     the same verdict for both, so the rule cannot fail the cells one candidate wins more often. Every
-    first name and every pair of labels counts; no case is left out."""
+    first name and every pair of labels above counts."""
     wrong = []
     for cand, rival in (("hinojosa", "abbott"), ("abbott", "hinojosa")):
         side = 0 if cand == "hinojosa" else 1
