@@ -52,7 +52,7 @@ PILOT_LOST = 3
 NO_ANSWER = "its run timed out, would not start, or wrote output that is not UTF-8"
 OTHER_ID = "Subfleet's job id does not read as the one it gives a job run under the name sent (collect.JOB_ID)"
 WAVE_3_HELD = "holding wave 3: design/replicates.json does not record a number of contexts a share from 3 to 6"
-WAVE_3_UNCHECKED = ("holding wave 3: wave 1's rows in outputs/ do not pass the replicate rule's checks, so "
+WAVE_3_UNCHECKED = ("holding wave 3: wave 1 has not finished, or its rows do not pass the replicate rule's checks, so "
                     "design/replicates.json cannot be checked against the rule")  # fmt: skip
 WAVE_3_DISAGREES = "holding wave 3: design/replicates.json disagrees with the replicate rule on wave 1's answers"
 
@@ -109,9 +109,10 @@ def replicates_allowed() -> int:
     `design.R_BASE` while there is no record. It reads the record with the analysis's decoder
     (`analysis.load_record`). A record that does not read lets no wave-3 context go (`WAVE_3_HELD`). Nor
     does one that reads until it agrees with the rule recomputed on wave 1's rows, the check the analysis
-    applies: while those rows fail the rule's own checks (`analysis.wave_1_gate`), or a table or store
-    record they rest on does not read, dispatch prints `WAVE_3_UNCHECKED`; while the rule on them gives
-    another number, `WAVE_3_DISAGREES`. In each case it keeps to `design.R_BASE` and never raises."""
+    applies: while wave 1 has not finished or its rows fail the rule's own checks (`analysis.wave_1_gate`),
+    or a table or store record they rest on does not read, dispatch prints `WAVE_3_UNCHECKED`; while the
+    rule on them gives another number, above or below the record's, `WAVE_3_DISAGREES`. In each case it
+    keeps to `design.R_BASE` and never raises."""
     from . import analysis  # here, not at the top: analysis imports collect, which imports this module
 
     record, state, _ = analysis.load_record()  # the bytes, read once

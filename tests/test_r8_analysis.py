@@ -20,7 +20,7 @@ from cutoff import collect, design, dispatch, paths, store
 ERCOT = "ercot_pause_lifted"
 WAVE_3_HELD = "holding wave 3: design/replicates.json does not record a number of contexts a share from 3 to 6"
 WAVE_3_DISAGREES = "holding wave 3: design/replicates.json disagrees with the replicate rule on wave 1's answers"
-WAVE_3_UNCHECKED = ("holding wave 3: wave 1's rows in outputs/ do not pass the replicate rule's checks, so "
+WAVE_3_UNCHECKED = ("holding wave 3: wave 1 has not finished, or its rows do not pass the replicate rule's checks, so "
                     "design/replicates.json cannot be checked against the rule")  # fmt: skip
 BAD_VALUE = "1 answer row holds a value that is not a finite number in its question's registered range"
 TWICE = "1 context holds more than one passed attempt"
