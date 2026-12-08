@@ -199,9 +199,9 @@ CLAUDE_RULES = {
     "a message that names no model": (lambda r: r["events"].insert(-1, {"type": "assistant", "message": {"content": []}}), "no model named", 1),
     "an assistant event with no message": (lambda r: r["events"].insert(-1, {"type": "assistant"}), "no model named", 1),
 }
-# The eight Codex flags the README lists, written out here so that dropping one from the audit fails a test.
-CODEX_REQUIRED = ("--ephemeral", "--ignore-user-config", "--ignore-rules", "project_doc_max_bytes=0", "features.multi_agent=false",
-                  "features.multi_agent_v2=false", "features.memories=false", 'web_search="disabled"')  # fmt: skip
+# The nine Codex flags the README lists, written out here so that dropping one from the audit fails a test.
+CODEX_REQUIRED = ("--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "project_doc_max_bytes=0",
+                  "features.multi_agent=false", "features.multi_agent_v2=false", "features.memories=false", 'web_search="disabled"')  # fmt: skip
 CODEX_RULES = {
     **{f"without {flag}": ((lambda r, flag=flag: drop_config(r["launch"]["argv"], flag)), f"{flag} missing", 1) for flag in CODEX_REQUIRED},
     "a setting given twice": (lambda r: r["launch"]["argv"].extend(["-c", 'web_search="disabled"']), "1 configuration key(s) set more than once", 1),
@@ -363,13 +363,9 @@ def test_no_launch_stream_or_finalization_text_reaches_a_public_field(kind, reco
         assert "SENTINEL" not in public and out["model_served"] in (None, audit.CLAUDE_MODEL, audit.CODEX_MODEL), public
 
 
-@pytest.mark.parametrize("event", [
-    {"type": "item.updated", "item": {"type": "command_execution", "command": "MOCK"}},
-    {"type": "error", "message": "MOCK"},
-])
-def test_codex_fails_on_a_tool_update_or_stream_error(event):
+def test_codex_fails_on_a_tool_update():
     rec = codex_record()
-    rec["events"].insert(3, event)
+    rec["events"].insert(3, {"type": "item.updated", "item": {"type": "command_execution", "command": "MOCK"}})
     assert not run("codex", rec)["passed"]
 
 

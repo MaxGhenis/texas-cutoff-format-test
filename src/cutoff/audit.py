@@ -11,17 +11,25 @@ prompt as sent) and checks, by family:
   every assistant message names that model; the result's usage lists that model only; Subfleet attests
   it.
 - **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session
-  with user config, rules, project instructions, web search and multi-agent mode off. It holds no
-  argument beyond the ones `CODEX_BARE` and `CODEX_VALUED` name, sets no configuration key twice, and
-  sets only features switched off and the five values in `CODEX_SETTINGS`. The stream holds one turn,
-  started and completed. A read-only Codex session
-  keeps a shell, so the stream check is what fails a context that runs a command. An isolated ephemeral Codex session leaves no served-model record
-  that Subfleet can attest, so the pin in the launch record is the evidence; the audit records the
-  model the answer names.
+  that writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
+  search and multi-agent mode off. It holds no argument beyond the ones `CODEX_BARE` and `CODEX_VALUED`
+  name, and sets only features switched off and the five values in `CODEX_SETTINGS`. Codex applies each
+  `-c` key as a dotted path into one configuration tree, in order, so no key may appear twice or lie on
+  another's path (`features.memories.x` under `features.memories`), whatever space or quotes stand
+  around a name. The stream holds one turn, started and completed, and none failed; an error event the
+  provider reports on the way, such as a retried connection, fails nothing by itself. A read-only Codex
+  session keeps a shell, so the stream check is what fails a context that runs a command. An isolated
+  ephemeral Codex session leaves no served-model record that Subfleet can attest, so the pin in the
+  launch record is the evidence; the audit records the model the answer names.
 - **Both:** the context called no tool; the prompt it received matches its registered prompt, byte
-  for byte; and its working folder is the sandbox. The audit reads a launch's arguments once, as the
-  provider does (`_Launch`): a flag that takes a value takes the next argument, so a required setting
-  or switch given as another flag's value counts as missing.
+  for byte; and its working folder is the sandbox. The audit reads a launch's arguments once, left to
+  right (`_Launch`): a flag that takes a value takes the next argument, so a required setting or switch
+  given as another flag's value counts as missing. Any spelling the audit does not list, such as
+  `--config`, `-c=key=value` or `-ckey=value`, counts as an argument it does not know and fails the
+  context. A launch or finalization record, attestation or outcome that is not a JSON object fails the
+  context with a fixed problem, and so does a stream line whose JSON the parser cannot read (nested too
+  deep, or a number too long). No record that parses as JSON makes the audit raise: a field of the wrong
+  type reads as empty or fails the check that reads it.
 
 Each problem the audit reports goes to the public tables, so a problem gives a count or a fixed text
 where a list would name a lane's tools, servers, folders or models, and the public model field names
@@ -50,6 +58,7 @@ CLAUDE_TOOLS = {"Read", "Glob", "Grep"}
 # to-do notes. Anything else (a command, a file change, a web search, an MCP call, an error) fails.
 CODEX_ITEMS = {"agent_message", "reasoning", "todo_list"}
 CODEX_FLAGS = (
+    "--json",  # the stream this audit reads
     "--ephemeral",
     "--ignore-user-config",
     "--ignore-rules",
@@ -64,18 +73,27 @@ CODEX_FLAGS = (
 _NONE = re.compile(r"^\W*(?:none|nothing|n/?a)\W*$", re.I)
 
 
-def events(stream: str) -> list[dict]:
-    """The JSON objects in an event stream, one per line. Lines end at a newline only: a JSON string
-    may hold U+2028 or U+0085 raw, which `str.splitlines` would split on."""
-    out = []
+def _read(stream: str) -> tuple[list[dict], int]:
+    """The JSON objects in an event stream, one per line, and how many lines hold JSON the parser cannot
+    read: nested too deep, or a number too long. Lines end at a newline only: a JSON string may hold
+    U+2028 or U+0085 raw, which `str.splitlines` would split on."""
+    out, unread = [], 0
     for raw in stream.split("\n"):
         try:
             e = json.loads(raw)
         except json.JSONDecodeError:
             continue
+        except (ValueError, RecursionError):
+            unread += 1
+            continue
         if isinstance(e, dict):
             out.append(e)
-    return out
+    return out, unread
+
+
+def events(stream: str) -> list[dict]:
+    """The JSON objects in an event stream, one per line."""
+    return _read(stream)[0]
 
 
 def _normal(argv: list) -> list[str]:
@@ -91,11 +109,11 @@ def _normal(argv: list) -> list[str]:
 
 
 class _Launch:
-    """A launch's arguments after the first `skip`, read once as the provider reads them: a valued flag
-    takes the next argument as its value, whatever that says, so a required setting or switch counts
-    only where the provider would read it as one. The audit names every argument a correct launch
-    holds, so a new flag, an alias or a second copy of a flag fails the context instead of passing
-    unseen."""
+    """A launch's arguments after the first `skip`, read once, left to right: a valued flag takes the next
+    argument as its value, whatever that says, so a required setting or switch counts only where it stands
+    as an argument of its own. The audit names every argument a correct launch holds, in one spelling
+    each, so a new flag, an alias, another spelling or a second copy of a flag fails the context instead
+    of passing unseen."""
 
     def __init__(self, argv: list, bare: set, valued: set, skip: int):
         self.flags: set[str] = set()  # the bare flags given
@@ -163,8 +181,60 @@ def launch_shape(launch: dict) -> str | None:
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
 
 
+def _object(value, problem: str, problems: list[str]) -> dict:
+    """`value` when it is a JSON object; otherwise an empty one, adding `problem` when the value is there."""
+    if isinstance(value, dict):
+        return value
+    if value is not None:
+        problems.append(problem)
+    return {}
+
+
+def _argv(launch: dict) -> list[str]:
+    """The launch's arguments, `--flag=value` split; none when the record holds no list, or holds an argument
+    nested too deep to write out."""
+    argv = launch.get("argv")
+    try:
+        return _normal(argv) if isinstance(argv, list) else []
+    except RecursionError:
+        return []
+
+
+def _path(key: str) -> tuple[str, ...]:
+    """A `-c` key as the path Codex applies it along: split at each dot into names, each without the space or
+    quotes around it, so two spellings of one path compare equal."""
+    return tuple(name.strip().strip("\"'") for name in key.split("."))
+
+
+def _on_path(a: tuple, b: tuple) -> bool:
+    """Whether one of two different paths holds the other, so setting either changes the other."""
+    n = min(len(a), len(b))
+    return a != b and a[:n] == b[:n]
+
+
+def _beyond(listed, allowed: set) -> int:
+    """How many of the names `listed` fall outside `allowed`; a value that holds no set of names counts as one."""
+    try:
+        return len(set(listed or []) - allowed)
+    except TypeError:
+        return 1
+
+
+def _kind(item: dict) -> str:
+    """A Codex item's type. One that is no text counts as a kind of its own, which no message or note has."""
+    kind = item.get("type")
+    return kind if isinstance(kind, str) else ""
+
+
 def _same_folder(a, b) -> bool:
-    return bool(a) and bool(b) and os.path.realpath(str(a)) == os.path.realpath(str(b))
+    """Whether the folder a record names is `b`. A value that is no text is not, and neither is a path no
+    file system can hold, such as one with a null character."""
+    if not (isinstance(a, (str, os.PathLike)) and a and b):
+        return False
+    try:
+        return os.path.realpath(a) == os.path.realpath(str(b))
+    except ValueError:
+        return False
 
 
 def sent_prompt(sent: str | bytes, registered: str | bytes) -> dict:
@@ -185,8 +255,10 @@ def sent_prompt(sent: str | bytes, registered: str | bytes) -> dict:
 
 def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict:
     problems: list[str] = []
-    evs = events(stream)
-    args = _Launch(_normal(launch.get("argv") or []), CLAUDE_BARE, CLAUDE_VALUED, 1)
+    launch = _object(launch, "launch: the record is not a JSON object", problems)
+    fin = _object(finalization, "finalization: the record is not a JSON object", problems)
+    evs, unread = _read(stream)
+    args = _Launch(_argv(launch), CLAUDE_BARE, CLAUDE_VALUED, 1)
     if args.value("--model") != CLAUDE_MODEL:
         problems.append(f"launch: model is not {CLAUDE_MODEL}")
     tools = set((args.value("--tools") or "").split(","))
@@ -210,7 +282,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         # else (a hook, a model, a permission) would change what the context can do or see.
         try:
             setting = json.loads(payload)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             setting = None
         env = setting.get("env") if isinstance(setting, dict) else None
         if not (isinstance(setting, dict) and set(setting) == {"env"} and isinstance(env, dict)
@@ -219,7 +291,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
     for payload in args.values.get("--mcp-config", []):
         try:
             servers = json.loads(payload)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             servers = None
         if servers != {"mcpServers": {}}:
             problems.append("launch: --mcp-config names a server")
@@ -228,6 +300,8 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             problems.append("launch: --add-dir names a folder other than the sandbox")
     if not _same_folder(launch.get("cwd"), sandbox):
         problems.append("launch: the working folder is not the sandbox")
+    if unread:
+        problems.append(f"stream: {unread} line(s) hold JSON the audit cannot read")
     inits = [e for e in evs if e.get("type") == "system" and e.get("subtype") == "init"]
     if len(inits) != 1:
         problems.append(f"stream: {len(inits)} init events")
@@ -235,9 +309,9 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         init = inits[0]
         if init.get("model") != CLAUDE_MODEL:
             problems.append(f"stream: init does not name {CLAUDE_MODEL}")
-        if not set(init.get("tools") or []) <= CLAUDE_TOOLS:
-            extra = set(init.get("tools") or []) - CLAUDE_TOOLS
-            problems.append(f"stream: init lists {len(extra)} tool(s) beyond the three file-reading tools")
+        extra = _beyond(init.get("tools"), CLAUDE_TOOLS)
+        if extra:
+            problems.append(f"stream: init lists {extra} tool(s) beyond the three file-reading tools")
         if init.get("mcp_servers"):
             servers = init.get("mcp_servers")
             count = len(servers) if isinstance(servers, (list, dict)) else 1
@@ -250,10 +324,10 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             continue
         msg = e.get("message")
         pinned_messages.add(isinstance(msg, dict) and msg.get("model") == CLAUDE_MODEL)
-        if isinstance(msg, dict):
-            for block in msg.get("content") or []:
-                if isinstance(block, dict) and block.get("type") == "tool_use":
-                    calls.append(str(block.get("name")))
+        content = msg.get("content") if isinstance(msg, dict) else None
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                calls.append(block.get("name"))
     if pinned_messages != {True}:
         problems.append("stream: assistant messages have another model or no model named")
     if calls:
@@ -264,10 +338,10 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         problems.append(f"stream: {len(results)} result events, or the result is not a success")
     else:
         final = results[0].get("result") if isinstance(results[0].get("result"), str) else ""
-        usage = set((results[0].get("modelUsage") or {}).keys())
-        if usage != {CLAUDE_MODEL}:
+        usage = results[0].get("modelUsage")
+        if not isinstance(usage, dict) or set(usage) != {CLAUDE_MODEL}:
             problems.append(f"stream: usage does not list only {CLAUDE_MODEL}")
-    att = (finalization or {}).get("attestation") or {}
+    att = _object(fin.get("attestation"), "finalization: the attestation is not a JSON object", problems)
     if att.get("status") != "attested" or att.get("served_model") != CLAUDE_MODEL:
         problems.append(f"finalization: no attestation for {CLAUDE_MODEL}")
     return {
@@ -307,8 +381,10 @@ def codex_final(evs: list[dict]) -> tuple[str, str | None]:
 
 def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict:
     problems: list[str] = []
-    evs = events(stream)
-    argv = _normal(launch.get("argv") or [])
+    launch = _object(launch, "launch: the record is not a JSON object", problems)
+    fin = _object(finalization, "finalization: the record is not a JSON object", problems)
+    evs, unread = _read(stream)
+    argv = _argv(launch)
     args = _Launch(argv, CODEX_BARE, CODEX_VALUED, 2)
     if args.value("-m") != CODEX_MODEL:
         problems.append(f"launch: model is not {CODEX_MODEL}")
@@ -325,41 +401,45 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
         problems.append(f"launch: {unknown} argument(s) the audit does not know")
     for flag in args.repeated():
         problems.append(f"launch: {flag} appears {len(args.values[flag])} times")
-    keys = [kv[0] for kv in args.config]
-    if sorted({k for k in keys if keys.count(k) > 1}):
-        # A later `-c` for the same key would override the value this audit checked.
-        problems.append(f"launch: {len({k for k in keys if keys.count(k) > 1})} configuration key(s) set more than once")
+    # Codex applies each `-c` in order along its key's dotted path, so a later key that equals, extends or holds
+    # one the audit checked would change that value: a key given twice, or on another key's path, fails.
+    keys = [_path(kv[0]) for kv in args.config]
+    twice = {k for k in keys if keys.count(k) > 1}
+    if twice:
+        problems.append(f"launch: {len(twice)} configuration key(s) set more than once")
+    nested = {k for k in keys if any(_on_path(k, other) for other in keys)}
+    if nested:
+        problems.append(f"launch: {len(nested)} configuration key(s) overlap another key's path")
     odd = [kv for kv in args.config if len(kv) != 2 or not (
         (kv[0].startswith("features.") and kv[1] == "false") or CODEX_SETTINGS.get(kv[0]) == kv[1])]  # fmt: skip
     if odd:
         problems.append(f"launch: {len(odd)} setting(s) beyond a feature switched off and the five the audit names")
     if not _same_folder(launch.get("cwd"), sandbox):
         problems.append("launch: the working folder is not the sandbox")
+    if unread:
+        problems.append(f"stream: {unread} line(s) hold JSON the audit cannot read")
     if sum(e.get("type") == "thread.started" for e in evs) != 1:
         problems.append("stream: not exactly one thread")
     calls = [
-        str(e["item"].get("type"))
+        _kind(e["item"])
         for e in evs
-        if e.get("type") == "item.completed" and isinstance(e.get("item"), dict)
-        and e["item"].get("type") not in CODEX_ITEMS
+        if e.get("type") == "item.completed" and isinstance(e.get("item"), dict) and _kind(e["item"]) not in CODEX_ITEMS
     ]
     seen = {
-        str(e["item"].get("type"))
+        _kind(e["item"])
         for e in evs
         if e.get("type") in ("item.started", "item.updated") and isinstance(e.get("item"), dict)
     } - CODEX_ITEMS
     other = set(calls) | seen
     if other:
         problems.append(f"the context called tools or raised errors: {len(other)} kind(s) of item beyond messages, reasoning and to-do notes")
-    if any(e.get("type") == "error" for e in evs):
-        problems.append("stream: reported an error")
     final, why = codex_final(evs)
     if why:
         problems.append(f"stream: {why}")
-    outcome = (finalization or {}).get("outcome") or {}
+    outcome = _object(fin.get("outcome"), "finalization: the outcome is not a JSON object", problems)
     if outcome.get("cls") != "ok":
         problems.append("finalization: outcome is not ok")
-    att = (finalization or {}).get("attestation") or {}
+    att = _object(fin.get("attestation"), "finalization: the attestation is not a JSON object", problems)
     return {
         "family": "sol",
         "passed": not problems,
