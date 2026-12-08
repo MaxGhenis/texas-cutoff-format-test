@@ -132,7 +132,10 @@ def lanes(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         sent.append(cmd)
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"job": {"job_id": f"MOCK-{len(sent)}"}}) + "\n", stderr="")
+        # A context's job id reads as Subfleet's (`collect.JOB_ID`), as dispatch requires; a dry run's stays short.
+        dry = cmd[cmd.index("-n") + 1].startswith("tcf-dryrun-")
+        job = f"MOCK-{len(sent)}" if dry else f"20261207-120000-MOCK-{len(sent)}"
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"job": {"job_id": job}}) + "\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     return sent
@@ -211,11 +214,11 @@ def test_a_collected_dry_run_keeps_what_a_context_keeps_and_publishes_no_lane(la
     src = paths.JOBS / "MOCK-job" / "MOCK-att"
     write_attempt(src, "sol", GOOD)
     (src / "exit.json").write_text("{}")
-    show = {"job": {"state": "succeeded", "finished_at": "MOCK-time"},
+    show = {"job": {"state": "succeeded", "finished_at": "2026-11-20T10:00:00Z"},
             "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/MOCK-att", "lane_id": "MOCK-lane"}]}  # fmt: skip
     dryrun.main(family="sol", show=lambda job_id: show)
     att = dryrun.read_meta("sol")["attempts"][0]
-    assert (att["state"], att["lane_id"], att["job_state"], att["finished_at"]) == ("passed", "MOCK-lane", "succeeded", "MOCK-time")
+    assert (att["state"], att["lane_id"], att["job_state"], att["finished_at"]) == ("passed", "MOCK-lane", "succeeded", "2026-11-20T10:00:00Z")
     assert (paths.PRIVATE / "dryrun" / "sol" / "a1" / "exit.json").exists()
     assert "MOCK-lane" not in (paths.OUTPUTS / "dryrun.json").read_text()
 

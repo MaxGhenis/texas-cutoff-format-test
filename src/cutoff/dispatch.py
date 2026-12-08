@@ -11,7 +11,11 @@ stamped list exists, the briefs and the four design tables that name the stimulu
 notes with their built text (`sandbox_problems`).
 
 Dry run: a family sends nothing until its dry run has passed (`dryrun.py`), and each attempt records the
-dry run that cleared it (`dryrun_attempt`), which answers for that attempt's launch.
+dry run that cleared it (`dryrun_attempt`), which answers for that attempt's launch. One dispatch reads
+Subfleet's policy once (`dryrun.one_reading`), so the dry run that passed is the one it records.
+
+Job ids: dispatch records only a job id that reads as Subfleet's (`collect.JOB_ID`), since the public
+tables carry it; any other answer counts as a refusal and records nothing.
 
 Pilot: until a family's first context passes, it runs one context at a time, and two failed answers
 or three runs with no answer, with none passed, hold it until a person sends the next by hand (`pilot`).
@@ -124,7 +128,9 @@ def sandbox_problems() -> list[str]:
 
 def main(wave: int | None = None, family: str | None = None, limit: int | None = None, dry_run: bool = False,
          pilot_ok: bool = False) -> int:
-    with store.lock():
+    from . import collect
+
+    with store.lock(), dryrun.one_reading():
         problems = registration_problems() + sandbox_problems()
         if problems and not dry_run:
             for p in problems:
@@ -181,7 +187,7 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
                 for line in proc.stdout.splitlines():
                     try:
                         obj = json.loads(line)
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if not isinstance(obj, dict):
                         continue
@@ -192,6 +198,11 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
                 if proc.returncode != 0 or not job_id:
                     print(f"subfleet refused {r['context']} (rc {proc.returncode}): {proc.stderr[-400:]}")
                     room[fam] = 0  # this model's lanes are closed or Subfleet is busy: try again next tick
+                    continue
+                if not (isinstance(job_id, str) and collect.JOB_ID.fullmatch(job_id)):
+                    # The tables publish the id, so one of another form is never kept, nor shown here.
+                    print(f"refusing to record {r['context']}: Subfleet's job id does not read as one (collect.JOB_ID)")
+                    room[fam] = 0
                     continue
                 meta["attempts"].append(
                     {
