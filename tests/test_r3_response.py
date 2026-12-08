@@ -53,7 +53,7 @@ def labels(cand: str) -> list[tuple[str, str]]:
 # Hinojosa's seat and Abbott's party label, so it enters the forms below as a label.
 SHARED_TITLES = (
     "Gov.", "Governor", "Gov.-elect", "Governor-elect", "State", "Representative", "State Representative",
-    "Mr.", "Ms.", "Mrs.", "Dr.", "Texas", "TX", "Texas Gov.",
+    "Mr.", "Ms.", "Mrs.", "Dr.", "Texas", "TX", "Texas Gov.", "Incumbent",
 )  # fmt: skip
 SIDES = ("own", "rival")
 # A label before the name: (whose, in parentheses, the state after it).
@@ -68,11 +68,12 @@ AFTER = (
 )  # fmt: skip
 
 
-def seat(cand: str, side: str, paren: bool, word: str) -> bool:
+def seat(cand: str, side: str, paren: bool, word: str, state: str = "") -> bool:
     """Class (c), the one wording whose verdict differs between counterparts: outside parentheses, "Rep" or
     "Rep." before Hinojosa's name is her seat, a title, while its counterpart, "Dem" or "Dem." before
-    Abbott's name, is the rival's label."""
-    return cand == "hinojosa" and side == "rival" and not paren and word == "rep"
+    Abbott's name, is the rival's label. Joined to the state by a dash ("Rep.-TX"), it is the rival's label
+    for her too (fix run 8)."""
+    return cand == "hinojosa" and side == "rival" and not paren and not state and word == "rep"
 
 
 def skeletons():
@@ -95,7 +96,7 @@ def instances(form, cand: str):
         befores = [("", False)]
     else:
         side, paren, state = before
-        befores = [(_label(s, paren, state), seat(cand, side, paren, word)) for word, s in party[side]]
+        befores = [(_label(s, paren, state), seat(cand, side, paren, word, state)) for word, s in party[side]]
     names = {None: (), "own": R.FIRST_NAMES[cand], "rival": R.FIRST_NAMES[RIVAL[cand]]}[first]
     firsts = [n.title() + " " for n in names] if first else [""]
     if after is None:
@@ -146,10 +147,13 @@ def test_counterpart_winner_forms_get_one_verdict_apart_from_the_seat():
                     wrong.append((cand, text, as_title if is_seat else want))
     assert not wrong, (len(wrong), wrong[:20])
     assert all(len(v) == 1 for v in verdicts.values())
-    assert len(verdicts) == 11_856  # every form: none holds only seat wordings
-    # The seat wordings are Hinojosa's with "Rep" or "Rep." before her name, outside parentheses, and no others.
-    assert {"Rep. Gina Hinojosa", "Rep Hinojosa", "Gov. Rep.-TX Gina Hinojosa (D)"} <= seats
-    assert all("Hinojosa" in t and re.search(r"(^|\s)Rep\.?(-TX)?\s.*Hinojosa", t) for t in seats)
+    assert len(verdicts) == 12_672  # every form: none holds only seat wordings
+    # The seat wordings are Hinojosa's with "Rep" or "Rep." before her name, outside parentheses and not joined
+    # to the state by a dash, and no others.
+    assert {"Rep. Gina Hinojosa", "Rep Hinojosa", "Gov. Rep. Gina Hinojosa (D)", "Incumbent Rep. Hinojosa"} <= seats
+    assert all("Hinojosa" in t and re.search(r"(^|\s)Rep\.?\s.*Hinojosa", t) for t in seats)
+    assert not seats & {"Rep.-TX Gina Hinojosa", "Gov. Rep.-TX Gina Hinojosa (D)"}
+    assert not R.names_winner("Gov. Rep.-TX Gina Hinojosa (D)", "hinojosa")
     assert R.names_winner("Rep. Gina Hinojosa", "hinojosa") and not R.names_winner("Dem. Greg Abbott", "abbott")
 
 

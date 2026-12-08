@@ -208,24 +208,30 @@ def _scenario_problems(scenario: dict | None, cell: float) -> list[str]:
 FIRST_NAMES = {"hinojosa": ("gina",), "abbott": ("greg", "gregory")}
 PARTY = {"hinojosa": ("d", "dem", "democrat", "democratic"), "abbott": ("r", "rep", "gop", "republican")}
 # Titles may stand before the name and never after it: the office at stake, won or held ("Governor",
-# "Gov.-elect"), "State", "Representative" and honorifics. The state (STATE) may stand before the name, in a
-# label's parentheses after the label ("(D-TX)"), or right after a label outside parentheses that follows the
-# name (", D-TX"). A word of a candidate's own party (PARTY) is that candidate's label wherever it stands, in
-# or out of parentheses, before or after the name. So "rep" is Abbott's label everywhere and never his title.
-# For Hinojosa "rep" is no label: in parentheses it is the rival's party and fails; outside them it is her
-# seat ("State Rep."), a title, so it may stand before her name only. Every other title, the state and the
-# labels count the same for both candidates. The seat is the one difference between counterpart forms:
-# "Rep." before Hinojosa's name passes as her office, while "Dem." before Abbott's name names no office, is
-# the rival's label, and fails.
-TITLES = ("gov", "governor", "elect", "state", "rep", "representative", "mr", "ms", "mrs", "dr")
+# "Gov.-elect", "Incumbent"), "State", "Representative" and honorifics. "Elect" counts only right after "Gov."
+# or "Governor", as in "Governor Elect" or "Gov.-elect": alone it can be a call to vote. The state (STATE) may
+# stand before the name, in a label's parentheses after the label ("(D-TX)"), or right after a label outside
+# parentheses that follows the name (", D-TX"). A word of a candidate's own party (PARTY) is that candidate's
+# label wherever it stands, in or out of parentheses, before or after the name. So "rep" is Abbott's label
+# everywhere and never his title. A party word that a dash joins to the state ("R-TX", "Rep.-TX") is a label
+# for both candidates, as in parentheses. For Hinojosa "rep" in parentheses, or joined to the state by a dash,
+# is the rival's party and fails; outside them and without that dash it is her seat ("State Rep."), a title, so
+# it may stand before her name only. Every other title, the state and the labels count the same for both
+# candidates. The seat is the one difference between counterpart forms: "Rep." before Hinojosa's name passes
+# as her office, while "Dem." before Abbott's name names no office, is the rival's label, and fails. A hyphen
+# (U+2010), a non-breaking hyphen (U+2011) and an en dash (U+2013) read as "-"; any other dash fails the text.
+TITLES = ("gov", "governor", "elect", "incumbent", "state", "rep", "representative", "mr", "ms", "mrs", "dr")
 STATE = ("tx", "texas")
+HYPHENS = str.maketrans(dict.fromkeys("\u2010\u2011\u2013", "-"))
 PLAIN = re.compile(r"[A-Za-z\s.,()'-]*")
 _PARENS = re.compile(r"(\([^()]*\))")
+_WORD = re.compile(r"([a-z]+)(?:\.?\s*-+\s*(tx|texas)(?![a-z]))?")  # a word, and the state a dash joins to it
 
 
 def _winner_words(winner: str) -> list[tuple[str, bool]] | None:
-    """The winner's words in order, each marked True when it is a party label in parentheses (the state
-    after it dropped); None when parentheses hold anything but one party label, or do not pair."""
+    """The winner's words in order, each marked True when it is a party label written as one: in
+    parentheses, or joined to the state by a dash outside them ("R-TX"), the state dropped either way; None
+    when parentheses hold anything but one party label, or do not pair."""
     out: list[tuple[str, bool]] = []
     for part in _PARENS.split(winner.lower()):
         words = re.findall(r"[a-z]+", part)
@@ -238,25 +244,40 @@ def _winner_words(winner: str) -> list[tuple[str, bool]] | None:
         elif "(" in part or ")" in part:
             return None
         else:
-            out += [(w, False) for w in words]
+            for word, state in _WORD.findall(part):
+                if state and any(word in labels for labels in PARTY.values()):
+                    out.append((word, True))
+                else:
+                    out += [(w, False) for w in (word, state) if w]
     return out
 
 
 def names_winner(winner, surname: str) -> bool:
     """Whether `winner` is the candidate's surname, or first name and surname, case, spacing and plain
     punctuation aside. Before the name may stand titles (TITLES), the state (STATE) and at most one own
-    party label; after it, at most one own party label and nothing else. The label is any word of the
-    candidate's own party (PARTY): in parentheses, alone or with the state ("(D-TX)", "(Rep.)"), or outside
-    them ("Democratic", "Rep."), where the state may follow it after the name (", R-TX"). So "Greg Abbott,
-    Rep." passes like "Gina Hinojosa, Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic
-    Gina Hinojosa". For Hinojosa "Rep." is no label: outside parentheses it is her seat, a title, so "Rep.
-    Gina Hinojosa" passes and "Gina Hinojosa, Rep." fails; inside them it is the rival's party, so "(Rep.)
-    Gina Hinojosa" fails. Her seat makes the one kind of wording that the two candidates' rules treat
-    differently: a wording with "Rep" or "Rep." before Hinojosa's name reads as it would without that word,
-    and its counterpart, with "Dem" or "Dem." before Abbott's name, fails, as "Dem. Greg Abbott" does. The
-    text may hold only letters, spaces and . , ( ) ' -, so
-    "Hinojosa?" names no winner, and neither does "Hinojosa did not win"."""
-    if not isinstance(winner, str) or not PLAIN.fullmatch(winner):
+    party label; after it, at most one own party label and nothing else. A title is "Gov.", "Governor",
+    "Incumbent", "State", "Rep." (Hinojosa's seat only), "Representative" or an honorific, and "Elect" right
+    after "Gov." or "Governor" ("Governor-Elect", "Gov. Elect"), never alone: "Elect Greg Abbott" fails. The
+    label is any word of the candidate's own party (PARTY): in parentheses, alone or with the state ("(D-TX)",
+    "(Rep.)"), joined to the state by a dash ("R-TX Greg Abbott"), or alone outside parentheses
+    ("Democratic", "Rep."), where the state may follow it after the name (", R-TX"). So "Greg Abbott, Rep."
+    passes like "Gina Hinojosa, Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic Gina
+    Hinojosa". For Hinojosa "Rep." is no label of hers: alone outside parentheses it is her seat, a title, so
+    "Rep. Gina Hinojosa" and "Rep TX Gina Hinojosa" pass and "Gina Hinojosa, Rep." fails; inside parentheses,
+    or joined to the state by a dash, it is the rival's party, so "(Rep.) Gina Hinojosa" and "Rep-TX Gina
+    Hinojosa" fail, as "(Dem.) Greg Abbott" and "Dem-TX Greg Abbott" do. Her seat makes the one kind of
+    wording that the two candidates' rules treat differently: a wording with "Rep" or "Rep." before
+    Hinojosa's name, outside parentheses and not joined to the state by a dash, reads as it would without
+    that word, and its counterpart, with "Dem" or "Dem." before Abbott's name, fails, as "Dem. Greg Abbott"
+    does. "Incumbent" and "Elect" count the same for both. The text may hold only letters, spaces and
+    . , ( ) ' -, where a hyphen, a non-breaking hyphen or an en dash reads as "-", so "Greg Abbott (R-TX)"
+    passes with an en dash, and any other dash fails the text, so it fails with an em dash. "Hinojosa?" names
+    no winner, and neither does "Hinojosa did not win". A title after the name fails: "Greg Abbott
+    (incumbent)"."""
+    if not isinstance(winner, str):
+        return False
+    winner = winner.translate(HYPHENS)
+    if not PLAIN.fullmatch(winner):
         return False
     words = _winner_words(winner)
     if words is None or (surname, False) not in words:
@@ -269,12 +290,19 @@ def names_winner(winner, surname: str) -> bool:
     def own_label(word: tuple[str, bool]) -> bool:
         return word[0] in PARTY[surname]  # in or out of parentheses: Abbott's "Rep." is his label
 
+    def title(i: int, word: tuple[str, bool]) -> bool:
+        if word[1]:
+            return False
+        if word[0] == "elect":  # "Governor-elect", never "Elect" alone
+            return i > 0 and before[i - 1] in (("gov", False), ("governor", False))
+        return word[0] in TITLES or word[0] in STATE
+
     if sum(map(own_label, before)) > 1:
         return False
-    if not all(own_label(w) or (not w[1] and (w[0] in TITLES or w[0] in STATE)) for w in before):
+    if not all(own_label(w) or title(i, w) for i, w in enumerate(before)):
         return False
     if len(after) == 2 and not after[0][1] and after[1] in [(s, False) for s in STATE]:
-        after = after[:1]  # ", D-TX" after the name
+        after = after[:1]  # ", D TX" after the name
     return not after or (len(after) == 1 and own_label(after[0]))
 
 
@@ -354,12 +382,14 @@ def _depth(text: str) -> int:
 
 
 def _decode(text: str) -> object:
-    """`json.loads`, but an answer that nests past `MAX_DEPTH` or names a key twice in one object fails:
-    deep nesting would exhaust Python's recursion, and a parser keeps only the last of two members with
-    one name, so a second `forecasts` could hide the first."""
+    """`json.loads`, but an answer that nests past `MAX_DEPTH`, names a key twice in one object, or holds
+    NaN or an infinite number at any depth fails: deep nesting would exhaust Python's recursion, a parser
+    keeps only the last of two members with one name, so a second `forecasts` could hide the first, and
+    NaN, Infinity and -Infinity are not JSON, nor is a number too large for a float, which reads as
+    infinite. Each failure is one fixed problem with its count, so the repair never drops such a value."""
     if _depth(text) > MAX_DEPTH:
         raise ResponseError([f"the answer's JSON nests deeper than {MAX_DEPTH} levels"])
-    repeats = 0
+    repeats = nonfinite = 0
 
     def pairs(items: list[tuple[str, object]]) -> dict:
         nonlocal repeats
@@ -367,9 +397,24 @@ def _decode(text: str) -> object:
         repeats += len(items) - len(obj)
         return obj
 
-    obj = json.loads(text, object_pairs_hook=pairs)
+    def constant(name: str) -> None:  # NaN, Infinity or -Infinity
+        nonlocal nonfinite
+        nonfinite += 1
+
+    def number(digits: str) -> float:
+        nonlocal nonfinite
+        value = float(digits)
+        nonfinite += not math.isfinite(value)
+        return value
+
+    obj = json.loads(text, object_pairs_hook=pairs, parse_constant=constant, parse_float=number)
+    problems = []
     if repeats:
-        raise ResponseError([f"the answer's JSON names a key twice in one object, {repeats} time(s)"])
+        problems.append(f"the answer's JSON names a key twice in one object, {repeats} time(s)")
+    if nonfinite:
+        problems.append(f"the answer's JSON holds NaN or an infinite number, {nonfinite} time(s)")
+    if problems:
+        raise ResponseError(problems)
     return obj
 
 
@@ -394,7 +439,8 @@ def extract_json(text: str, repairs: list | None = None, repair: bool = True, ke
     escape ("node\\u0073") is not chosen, so an earlier block that writes it plainly is read instead. Only
     the chosen block counts: when it does not parse, the answer fails, and no earlier block stands in for
     it. With `repair`, a block that parses only without its trailing commas is read without them. Read
-    either way, a block fails when an object in it names a key twice or it nests deeper than `MAX_DEPTH`.
+    either way, a block fails when an object in it names a key twice, it nests deeper than `MAX_DEPTH`, or
+    it holds NaN or an infinite number (`_decode`).
     A dry run's answer reads the same way, by its own key, "prior_context" (`dryrun.answer_problems`)."""
 
     def load(t: str) -> tuple[object, list[dict]]:
