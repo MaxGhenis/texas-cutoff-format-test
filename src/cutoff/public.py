@@ -5,9 +5,10 @@ or time in Subfleet's form, or a model id the audit pins (`field`). Anything els
 version wrote can hold, becomes `OLDER`: the field held text in an older form, and the private record keeps it.
 
 Each problem template names the values it fills in, and each value comes from a fixed set or is a count: `{N}` a
-count, `{SHOWN}` the kind and size of a value a model wrote (`response._shown`), `{MODEL}` a pinned model, `{FLAG}`
-an argument the audit knows, and so on (`_fills`). A test reads every place the package writes a problem and checks
-that each one has its template here, so a new problem never reaches a public file as `OLDER` unnoticed."""
+count in ASCII digits, `{SHOWN}` the kind and size of a value a model wrote (`response._shown`), `{MODEL}` a pinned
+model, `{FLAG}` an argument the audit knows, and so on (`_fills`). A test reads every place the package writes a
+problem and checks that each one has its template here, so a new problem never reaches a public file as `OLDER`
+unnoticed."""
 
 from __future__ import annotations
 
@@ -35,6 +36,9 @@ AUDIT = (
     "launch: the working folder is not the sandbox",
     "stream: {N} line(s) that do not read as one JSON object",
     "stream: {N} init events",
+    "stream: an assistant, user, result or stream event before init",
+    "stream: {N} user event(s)",
+    "stream: assistant messages carry more than one message id",
     "stream: init does not name {MODEL}",
     "stream: init lists {N} tool(s) beyond the three file-reading tools",
     "stream: init lists {N} MCP server(s)",
@@ -43,6 +47,8 @@ AUDIT = (
     "the context called {N} tool(s)",
     "stream: {N} result events, or the result is not a success",
     "stream: usage does not list only {MODEL}",
+    "stream: the result does not give 1 as its number of turns",
+    "stream: the result is not the last event",
     "finalization: the attestation is not a JSON object",
     "finalization: no attestation for {MODEL}",
     "launch: effort is not {EFFORT}",
@@ -53,6 +59,9 @@ AUDIT = (
     "launch: --output-last-message is not an absolute path outside the sandbox",
     "stream: {N} event(s) of a type Codex does not document or with no item object",
     "stream: not exactly one thread",
+    "stream: an event comes before the thread starts",
+    "stream: a turn starts before the thread",
+    "stream: an event follows the turn's completion",
     "the context called tools or raised errors: {N} kind(s) of item beyond messages, reasoning and to-do notes",
     "stream: {N} error event(s) beyond Codex's reconnecting notice",
     "finalization: the outcome is not a JSON object",
@@ -79,6 +88,7 @@ RESPONSE = (
     "scenario.winner: {SHOWN} is not {NAME}'s surname or full name",
     "the answer's JSON nests deeper than {DEPTH} levels",
     "the answer's JSON names a key twice in one object, {N} time(s)",
+    "the answer's JSON holds NaN or an infinite number, {N} time(s)",
     "the answer's JSON does not parse at line {N}, column {N}",
     "the answer's JSON does not parse: a number has too many digits",
     "no JSON object found in the answer",
@@ -178,7 +188,7 @@ def _patterns() -> tuple[re.Pattern, ...]:
     for template in _templates():
         parts = _PLACEHOLDER.split(template.replace("{{", "\0").replace("}}", "\1"))
         text = "".join(fills[p] if i % 2 else re.escape(p.replace("\0", "{").replace("\1", "}")) for i, p in enumerate(parts))
-        out.append(re.compile(text))
+        out.append(re.compile(text, re.ASCII))  # a count takes ASCII digits only
     return tuple(out)
 
 

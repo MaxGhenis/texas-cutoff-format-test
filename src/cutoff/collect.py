@@ -34,28 +34,29 @@ something that does not read as JSON, cannot start, cannot take the id or times 
 when Subfleet neither shows the job nor keeps rows for it in its archive (`HOLD_UNKNOWN`).
 
 A show record that names no job state (no job row, or a row with no state) holds its attempt with one fixed
-line a tick (`HOLD_NO_STATE`). One validator reads the job and lane rows for both collectors (`job_row`,
-`lane_rows`): the job's state is text, and each lane row is an object whose state is one of Subfleet's ten
-lane states and whose id is text or null. A lane row with no id, no start time and a state before a start
-(`placeholder`) stands for a lane that never started: it adds no launch shape, and a job whose rows are all
-placeholders is `withdrawn`. Collection records when it first saw each job finished (`first_seen_finished`).
+line a tick (`HOLD_NO_STATE`). One validator reads the job and lane rows for both collectors, before either asks
+whether the job finished (`job_row`, `lane_rows`): the job's state is text, and each lane row is an object whose
+state is one of Subfleet's ten lane states and whose id is text or null. A lane row with no start time that names
+no lane, or whose lane folder holds no launch record (`never_started`), stands for a lane that never started, as
+Subfleet ends a lane it never launched: it adds no launch shape, and a job whose rows all never started is
+`withdrawn`. Collection records when it first saw each job finished (`first_seen_finished`).
 
 A job that Subfleet's retention archived counts as restored only against the manifest Subfleet's archive keeps
-beside its rows (`_manifest`): every file and folder of the job's tree in that manifest must be back, each file
-with the size and SHA-256 the manifest records, and no record that collect reads may stand where the manifest
-has none (`restored`). The restore's exit code proves nothing. A lane folder the rows name and the manifest
-lacks held nothing when the job was archived, so that lane never launched. A manifest that is missing or does
-not read holds the job before any restore (`HOLD_MANIFEST`). Once this package's marker (`_mark`) says its
-restore stopped or verified the files and anything stands at the job's path under Subfleet's jobs, collect
-never restores the job again: a verified job counts only while its files are the ones the marker lists, each
-with the SHA-256 it records, and otherwise the attempt holds until a person clears the folder
-(`HOLD_CHANGED`, `HOLD_STOPPED`). A marker that cannot be read or written holds the job too (`HOLD_MARKER`),
-so a marker never stops a tick.
+beside its rows (`_manifest`): every file, folder and link of the job's tree in that manifest must be back, each
+file with the size and SHA-256 and each link with the target the manifest records, and no record that collect reads
+may stand where the manifest has none (`restored`). The restore's exit code proves nothing. A lane folder the rows
+name and the manifest lacks held nothing when the job was archived, so that lane never launched. A manifest that is
+missing or does not read holds the job before any restore (`HOLD_MANIFEST`). Once this package's marker (`_mark`)
+says its restore stopped or verified the files and anything stands at the job's path under Subfleet's jobs, collect
+never restores the job again: a verified job counts only while its files are the ones the marker lists, each with
+the SHA-256 it records, and otherwise the attempt holds until a person clears the folder (`HOLD_CHANGED`,
+`HOLD_STOPPED`). A marker that cannot be read or written holds the job too (`HOLD_MARKER`), so a marker never stops
+a tick.
 
-No JSON record collect reads, nor the dry run's judge, may hold NaN, Infinity or -Infinity, or a number too
-large for a float, at any depth (`loads`). Each judge looks for the sandbox's code word in the stream and the
-answer as written, and again once their JSON escapes are decoded, at any depth (`carries_canary`). The public
-tables and the public reading file take only what `public` allows.
+No JSON record collect reads, nor the dry run's judge, may hold NaN, Infinity or -Infinity, or a number too large
+for a float, an integer included, at any depth (`loads`). Each judge looks for the sandbox's code word in the stream
+and the answer as written, and again once their JSON escapes are decoded, at any depth (`carries_canary`). The
+public tables and the public reading file take only what `public` allows.
 """
 
 from __future__ import annotations
@@ -156,11 +157,13 @@ HOLD_NO_STATE = "holding {}: Subfleet's record of the job names no job state; it
 # table, so the two tables disagree and the analysis stays interim; and its text stays off the reading sheet.
 ANSWER_UNREAD = "{} a{}: its private answer record does not read; its rows stay out of outputs/answers.csv"
 TEXT_UNREAD = "{} a{}: its private answer record does not read; its prior_context text stays off the reading sheet"
-# Subfleet's lane attempt states (its `attempts` table), and the states of a row that stands for a lane not yet
-# started (`placeholder`).
+# Subfleet's lane attempt states (its `attempts` table). Subfleet sets a lane's `started_at` as the lane moves to
+# `starting`, and ends a lane it never launched `failed` or `interrupted` with its id set and `started_at` null
+# (`daemon._unlaunched`). A row in the state a queue placeholder gives (`PLACEHOLDER_STATES`), which is none of
+# the ten, reads only when the row never started (`never_started`).
 LANE_STATES = frozenset({"reserved", "starting", "running", "finalizing", "succeeded", "failed", "interrupted", "lost",
                          "cancelled", "quarantined"})  # fmt: skip
-PLACEHOLDER_STATES = ("queued", "reserved")
+PLACEHOLDER_STATES = ("queued",)
 # What `cutoff flags` sets before each line of a text, so no text can pass for a heading or a key line.
 TEXT_PREFIX = "    > "
 # Every control character but the tab, and the two Unicode separators: each could start a line or move the cursor.
@@ -199,10 +202,19 @@ def _finite(text: str) -> float:
     return value
 
 
+def _integer(text: str) -> int:
+    value = int(text)
+    try:
+        float(value)
+    except OverflowError:
+        raise ValueError("not JSON") from None  # an integer beyond a float's range, which no check could compare
+    return value
+
+
 def loads(text):
-    """JSON as RFC 8259 defines it: NaN, Infinity and -Infinity, and a number too large for a float, raise
-    ValueError at any depth, as does anything else that does not parse."""
-    return json.loads(text, parse_constant=_not_json, parse_float=_finite)
+    """JSON as RFC 8259 defines it: NaN, Infinity and -Infinity, and a number too large for a float, an integer
+    included, raise ValueError at any depth, as does anything else that does not parse."""
+    return json.loads(text, parse_constant=_not_json, parse_float=_finite, parse_int=_integer)
 
 
 def _object(data: bytes) -> dict | None:
@@ -439,10 +451,11 @@ def _manifest(job_id: str) -> list[dict] | None:
 
 def _complete(job_id: str, attempts: list, entries: list[dict]) -> dict[str, str] | None:
     """When an archived job is back as its manifest lists it, the files `_listed` names with their SHA-256; None
-    otherwise. Every entry of the job's tree that retention kept must be back at its path in the job's folder:
-    a folder as a folder, a link as a link, and a file as a regular file of the size and SHA-256 the manifest
-    records. An entry retention dropped as regenerable need not come back. A record that collect reads in a
-    lane folder the rows name, where the manifest lists none, is not the job as archived, and holds the job too."""
+    otherwise. Every entry of the job's tree that retention kept must be back at its path in the job's folder: a
+    folder as a folder, a link as a link to the target the manifest records (`link`), and a file as a regular file
+    of the size and SHA-256 the manifest records. An entry retention dropped as regenerable need not come back. A
+    record that collect reads in a lane folder the rows name, where the manifest lists none, is not the job as
+    archived, and holds the job too."""
     root = paths.JOBS / job_id
     for entry in entries:
         if entry.get("regen"):
@@ -455,6 +468,12 @@ def _complete(job_id: str, attempts: list, entries: list[dict]) -> dict[str, str
         kind = entry["sig"]["t"]
         if kind == "d" and not stat.S_ISDIR(st.st_mode) or kind == "l" and not stat.S_ISLNK(st.st_mode):
             return None
+        if kind == "l":
+            try:
+                if os.fsdecode(os.readlink(path)) != entry.get("link"):  # a link back with the target it had
+                    return None
+            except OSError:
+                return None
         if kind == "f":
             if not stat.S_ISREG(st.st_mode) or st.st_size != entry["size"]:
                 return None
@@ -648,7 +667,7 @@ def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
     """One launch shape for each lane attempt in the job that left a launch record, answered or not, with
     each record that reads copied to `folder` as `launch.lane<k>.json`. A lane with no launch.json at all
     failed before Subfleet launched the provider and adds nothing, and so does a row that stands for a lane
-    not yet started (`placeholder`). A lane whose launch.json is there but yields no shape (it cannot be read,
+    that never started (`never_started`). A lane whose launch.json is there but yields no shape (it cannot be read,
     does not hold a JSON object, or holds no arguments), or whose row names no lane of this job (`lane_folder`),
     adds `UNREADABLE` in place of a shape (`audit.launch_shape`, 64 hex digits): no dry run tried it, so the dry
     run that cleared the attempt stops counting (`dryrun.launched_otherwise`)."""
@@ -659,7 +678,7 @@ def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
         return [UNREADABLE]
     shapes = []
     for k, lane in enumerate(lanes, 1):
-        if placeholder(lane):
+        if never_started(lane, job_id):
             continue
         lane_dir = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
         if lane_dir is None:
@@ -680,11 +699,28 @@ def lane_launches(info: dict, folder: Path, job_id: str) -> list[str]:
     return shapes
 
 
-def placeholder(row) -> bool:
-    """Whether a lane row stands for a lane not yet started: it names no lane (a null `attempt_id`), has no start
-    time, and is in a state before a start. Such a row shows no launch, and its job never ran a lane."""
-    return (isinstance(row, dict) and row.get("attempt_id") is None and row.get("started_at") is None
-            and row.get("state") in PLACEHOLDER_STATES)  # fmt: skip
+def never_started(row, job_id) -> bool:
+    """Whether a lane row stands for a lane that never started: Subfleet keeps no start time for it (null or
+    absent `started_at`; Subfleet sets one as the lane moves to `starting`), and it names no lane (a null
+    `attempt_id`) or its lane's folder holds no launch record. Subfleet ends a lane it never launched `failed` or
+    `interrupted` this way, with its id set (`daemon._unlaunched`). Such a row shows no launch, and a job whose
+    rows are all such never ran a lane. A row with no start time whose folder holds a launch record counts as
+    launched, and so does one whose id names no lane of this job (`lane_folder`) or whose folder cannot be read."""
+    if not isinstance(row, dict) or row.get("started_at") is not None:
+        return False
+    lane_id = row.get("attempt_id")
+    if lane_id is None:
+        return True
+    lane = lane_folder(job_id, lane_id)
+    if lane is None:
+        return False
+    try:
+        os.lstat(lane / "launch.json")
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    return False
 
 
 def job_row(info):
@@ -703,8 +739,8 @@ def job_row(info):
 def lane_rows(info: dict, job_id: str) -> list[dict] | None:
     """The lane rows of a show record, read the same way for a context and a dry run, or None when any has the
     wrong form: rows that are not a list, a row that is not an object, a lane id that is neither text nor null, a
-    state that is not one of Subfleet's ten (`LANE_STATES`) in a row that is not a placeholder (`placeholder`), or
-    an answering lane whose id names no lane of this job (`lane_folder`)."""
+    state that is not one of Subfleet's ten (`LANE_STATES`), or `queued` in a row that never started
+    (`never_started`), or an answering lane whose id names no lane of this job (`lane_folder`)."""
     lanes = info.get("attempts")
     if lanes is None:
         return []
@@ -716,7 +752,8 @@ def lane_rows(info: dict, job_id: str) -> list[dict] | None:
         lane_id, state = lane.get("attempt_id"), lane.get("state")
         if lane_id is not None and not isinstance(lane_id, str):
             return None
-        if not placeholder(lane) and not (isinstance(state, str) and state in LANE_STATES):
+        queued = state in PLACEHOLDER_STATES and never_started(lane, job_id)
+        if not (isinstance(state, str) and (state in LANE_STATES or queued)):
             return None
         if state == "succeeded" and lane_folder(job_id, lane_id) is None:
             return None
@@ -747,20 +784,23 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
         return False
     if job is False:
         return _malformed(att)
+    folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
+    lanes = lane_rows(info, job_id)  # checked before the job's state, as `dryrun._job` checks them
+    if lanes is None:  # rows that do not read show a launch no dry run tried, finished or not
+        shapes = lane_launches(info, folder, job_id)
+        att["lane_launch_shapes"] = shapes if UNREADABLE in shapes else [*shapes, UNREADABLE]
+        return _malformed(att)
     if job["state"] not in FINISHED:
         return False
     att["job_state"], att["finished_at"] = job["state"], timestamp(job.get("finished_at"))
     att.setdefault("first_seen_finished", store.now())  # written once: `dryrun.launched_otherwise` reads it
-    folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
     # Every lane that started, answered or not, shows its launch to the dry run that cleared the attempt.
     att["lane_launch_shapes"] = lane_launches(info, folder, job_id)
-    lanes = lane_rows(info, job_id)
-    if lanes is None:
-        return _malformed(att)
     done = [a for a in lanes if a.get("state") == "succeeded"]
     if not done:
-        # A job that ended before any lane started it (cancelled or expired in the queue) never ran.
-        att["state"] = "lost" if any(not placeholder(a) for a in lanes) else "withdrawn"
+        # A job that ended before any lane started it (cancelled or expired in the queue, or every lane ended
+        # before Subfleet launched it) never ran.
+        att["state"] = "lost" if any(not never_started(a, job_id) for a in lanes) else "withdrawn"
         return True
     src = lane_folder(job_id, done[-1]["attempt_id"])
     folder.mkdir(parents=True, exist_ok=True)
@@ -791,9 +831,10 @@ def _number(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
-def _values(q: str, v) -> dict:
+def _values(q: str, v) -> dict | None:
     """One answer's value columns: its value (`answer_value`) and, for a quantity, its quantiles, each as a number;
-    every one `public.OLDER` when the private record holds anything but finite numbers in the current form."""
+    None when the private record holds anything but finite numbers in the current form, so no numeric column ever
+    holds a word."""
     numbers = v if q in QUANTITY else [v]
     whole = isinstance(numbers, list) and len(numbers) == (len(QUANTILE_KEYS) if q in QUANTITY else 1)
     if whole and all(_number(x) for x in numbers):
@@ -803,13 +844,14 @@ def _values(q: str, v) -> dict:
             value = None
         if _number(value):
             return {"value": repr(value), **(dict(zip(QUANTILE_KEYS, (repr(float(x)) for x in v))) if q in QUANTITY else {})}
-    return {"value": public.OLDER, **(dict.fromkeys(QUANTILE_KEYS, public.OLDER) if q in QUANTITY else {})}
+    return None
 
 
 def answer_rows(row: dict, att: dict) -> list[dict] | None:
     """A passed attempt's rows of `outputs/answers.csv`, one per question and key, or None when its private answer
-    record does not read (`loads`) or has another shape. A key the context's template lacks, and a value that is
-    not a finite number, show as `public.OLDER`."""
+    record does not read (`loads`), has another shape, or holds a value that is not a finite number in the current
+    form (`_values`). A key the context's template lacks, and an attempt number that is not a count, show as
+    `public.OLDER`."""
     folder = store.contexts_dir() / row["context"] / f"a{att['attempt']}"
     try:
         values = loads((folder / "answer.json").read_text())["values"]
@@ -819,10 +861,14 @@ def answer_rows(row: dict, att: dict) -> list[dict] | None:
     keys = keys_for(row["arm"], row["cell"])[0]
     out = []
     for q, key, v in answers:
+        cols = _values(q, v)
+        if cols is None:
+            return None
         rec = {c: "" for c in ANSWER_COLUMNS}
         rec.update({k: row[k] for k in ("context", "file", "source_family", "family", "arm", "cell", "replicate", "wave")})
         rec.update(
-            attempt=att["attempt"], question=q, key=key if key in keys else public.OLDER, **_values(q, v),
+            attempt=public.field(att.get("attempt"), "count"), question=q, key=key if key in keys else public.OLDER,
+            **cols,
             repaired=int(bool(att.get("repairs"))), prior_read=int(bool(att.get("prior_key"))),
             canary=int(bool(att.get("canary"))), job_id=public_job_id(att.get("job_id")),
         )  # fmt: skip
@@ -840,8 +886,9 @@ def _csv(columns: list[str], rows: list[dict]) -> str:
 
 def write_tables() -> tuple[int, int]:
     """Rebuild both public tables from the private store. Each field takes only what `public` allows, so a record
-    an earlier version wrote with text in another form shows `public.OLDER` there; a passed attempt whose answer
-    record does not read gives no answer rows and one fixed line (`ANSWER_UNREAD`)."""
+    an earlier version wrote with text in another form shows `public.OLDER` there, never in a numeric column; a
+    passed attempt whose answer record does not read (`answer_rows`) gives no answer rows and one fixed line
+    (`ANSWER_UNREAD`)."""
     rows = store.design_rows()
     answers, attempts = [], []
     for r in rows:
