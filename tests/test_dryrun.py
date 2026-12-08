@@ -21,10 +21,19 @@ def subfleet_id(name: str) -> str:
     return f"20261207-120000-{name}"
 
 
+# MOCK: what `send` keeps of a dry run sent and launched under one policy reading, so its pass is bound (fix run 8, C1).
+BOUND = {"policy": {"model": {"provider": "MOCK", "id": "MOCK", "effort": None}, "env": None}, "bound": True}
+# A MOCK Subfleet policy that names what the MOCK launch records (`record`) show for each pin.
+MOCK_POLICY = {"models": {"sol61": {"provider": "codex", "id": "gpt-6.1-sol", "effort": "ultra"},
+                          "opus": {"provider": "claude", "id": "claude-opus-5-5"}},
+               "env": {"pass": ["PATH"]}}  # fmt: skip
+
+
 def meta(family: str, *states, **extra) -> dict:
-    """MOCK dry runs of the family's current launch, one per state."""
+    """MOCK dry runs of the family's current launch, one per state, each sent and launched under one policy reading."""
     sig = dryrun.signature(family)
-    return {"family": family, "attempts": [{"attempt": i + 1, "state": s, "signature": sig, **extra} for i, s in enumerate(states)]}
+    return {"family": family, "attempts": [{"attempt": i + 1, "state": s, "signature": sig, **BOUND, **extra}
+                                           for i, s in enumerate(states)]}  # fmt: skip
 
 
 def record(family: str, final: str) -> dict:
@@ -131,9 +140,11 @@ def test_where_a_dry_run_stands(states, standing):
 
 @pytest.fixture
 def lanes(monkeypatch):
-    """A registration that stands and a Subfleet that accepts every run."""
+    """A registration that stands, a Subfleet policy that names what the MOCK launches show, and a Subfleet that
+    accepts every run."""
     monkeypatch.setattr(dispatch, "registration_problems", lambda: [])
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
+    write_policy(MOCK_POLICY)  # so a dry run sent here is bound (fix run 8, C1)
     sent = []
 
     def fake_run(cmd, **kwargs):
@@ -268,7 +279,9 @@ def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing
     """An earlier launch's dry run still gets collected when its job ends, judged against the dry-run prompt
     as every dry run is, and keeps the state it earned. Its text stays on the reading sheet and holds the
     model until it is filed; once it is, this launch, whose earlier dry runs include a passed one, holds
-    nothing (tests/test_r3_dryrun.py covers an earlier launch that holds)."""
+    nothing while one of its dry runs is still out; once all have ended, that pass, unbound and older than the
+    launch's contaminated dry run, no longer shields its failures, and the earlier launch holds the model (fix run 8,
+    C1 and C2; tests/test_r3_dryrun.py covers other earlier launches that hold)."""
     earlier = "MOCK-earlier-launch"
     old_prompt = "<!-- subfleet:headless -->\nMOCK earlier dry-run prompt\n"
     key = audit.prior_key("MOCK: an earlier text", "dryrun")
@@ -305,8 +318,8 @@ def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing
     assert collect.decide(key[:16], "clean", "MOCK reason", audit.CLAUDE_MODEL, code=code) == 0
     dryrun.main(family="opus", show=shows.get)
     atts = dryrun.read_meta("opus")["attempts"]
-    # The earlier launch now has a passed dry run, so its contaminated flag and its failures hold nothing; its pass
-    # counts for nothing under the current launch, so a new dry run goes out.
+    # One of the earlier launch's dry runs is still out, so that launch is live and holds nothing; its pass counts for
+    # nothing under the current launch, so a new dry run goes out.
     assert atts[2]["state"] == "passed" and len(atts) == 7
     assert atts[6]["signature"] == dryrun.signature("opus") and dryrun.standing("opus") == "live" and len(lanes) == 1
     public = json.loads((paths.OUTPUTS / "dryrun.json").read_text())["opus"]
@@ -320,7 +333,7 @@ def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing
     (paths.JOBS / "MOCK-running" / "prompt.md").write_text(old_prompt)
     shows["MOCK-running"] = done("MOCK-running")
     dryrun.main(family="opus", show=shows.get)
-    assert dryrun.read_meta("opus")["attempts"][4]["state"] == "failed" and dryrun.standing("opus") == "live"
+    assert dryrun.read_meta("opus")["attempts"][4]["state"] == "failed" and dryrun.standing("opus") == "held"
 
 
 def test_a_change_that_is_undone_brings_its_dry_run_back_and_no_other_setup_can_discard_it(lanes, monkeypatch):
@@ -477,7 +490,7 @@ def test_a_passed_dry_run_stops_counting_once_a_later_context_launches_otherwise
     assert dryrun.standing("sol") == "due"  # the other model's contexts are its own
     newer = dryrun.read_meta(fam)
     newer["attempts"].append({"attempt": 2, "state": "passed", "signature": dryrun.signature(fam),
-                              "finished_at": "2026-11-20T13:00:00Z", "launch_shape": "MOCK-new"})  # fmt: skip
+                              "finished_at": "2026-11-20T13:00:00Z", "launch_shape": "MOCK-new", **BOUND})  # fmt: skip
     dryrun.write_meta(newer)
     assert dryrun.standing(fam) == "passed"  # a new dry run of the new launch counts
     m = store.read_meta(row["context"])
@@ -544,14 +557,15 @@ def test_a_drift_counts_once_for_each_current_dry_run_it_leaves_behind():
     context_attempt(fam, "2026-11-20T11:30:00Z", "MOCK-c", which=1)
     assert dryrun.standing(fam) == "due"  # two contexts, one dry run left behind: a new dry run, no hold
     m = dryrun.read_meta(fam)
-    m["attempts"].insert(0, {"attempt": 9, "state": "passed", "signature": "MOCK-earlier-launch",
-                             "finished_at": "2026-11-20T09:00:00Z", "launch_shape": "MOCK-z"})  # fmt: skip
+    # Attempts rise in the list's order (rule 0, fix run 8, C3), so the earlier launch's dry run is number 2 here.
+    m["attempts"].append({"attempt": 2, "state": "passed", "signature": "MOCK-earlier-launch",
+                          "finished_at": "2026-11-20T09:00:00Z", "launch_shape": "MOCK-z"})  # fmt: skip
     dryrun.write_meta(m)
     assert dryrun.standing(fam) == "due"  # a dry run of an earlier launch neither counts nor holds
-    for n in (2, 3):
+    for n in (3, 4):
         m["attempts"].append({"attempt": n, "state": "failed", "signature": dryrun.signature(fam)})
         dryrun.write_meta(m)
-        assert dryrun.standing(fam) == ("due" if n == 2 else "held")  # failed dry runs hold as before
+        assert dryrun.standing(fam) == ("due" if n == 3 else "held")  # failed dry runs hold as before
 
 
 def test_a_dry_run_collected_before_shapes_were_recorded_reads_its_shape_from_its_launch():
