@@ -1,5 +1,6 @@
 """Round-3 checks that cross two modules: the dry run takes a lane's folder from the same checked id as collect,
-the two finish-time patterns agree, and Codex's transport notice is the one error item that fails nothing."""
+the two finish-time patterns agree, and of Codex's errors only two notices of a dropped connection fail nothing:
+the reconnecting notice, an event, and the notice that the connection came back over HTTPS, an item."""
 
 from __future__ import annotations
 
@@ -92,3 +93,67 @@ def test_the_notice_does_not_stand_in_for_a_completed_turn():
     rec = with_item({"id": "item_1", "type": "error", "message": FALLBACK})
     rec["events"] = [e for e in rec["events"] if e.get("type") != "turn.completed"]
     assert any(p.startswith("stream: ") for p in problems(rec))
+
+
+RETRY_PROBLEM = "stream: {n} error event(s) beyond Codex's reconnecting notice"
+
+
+def with_events(*messages, at: int = 2) -> dict:
+    rec = codex_record()
+    rec["events"][at:at] = [{"type": "error", "message": m} for m in messages]
+    return rec
+
+
+@pytest.mark.parametrize("message", [
+    "Reconnecting... 1/5",
+    "Reconnecting... 5/5 (workspace routing discovery timed out)",
+    "Reconnecting... waiting for network",
+    "Reconnecting...",
+    "Reconnecting... 2/5 (unexpected status 503 Service Unavailable: MOCK, url: https://MOCK.invalid/MOCK, request id: MOCK)",
+    "Reconnecting..." + "x" * 500,
+])  # fmt: skip
+@pytest.mark.parametrize("at", range(6))
+def test_codexs_reconnecting_notice_fails_nothing_wherever_it_stands(message, at):
+    """Measured on real Codex lane streams: 526 of the 2,429 whose turn completed hold a top-level error event,
+    3,864 events in all, and every one is this notice on one line; the longest runs 268 characters."""
+    assert problems(with_events(message, message, at=at)) == []
+
+
+@pytest.mark.parametrize("message", [
+    "MOCK",
+    "",
+    "Selected model is at capacity. Please try a different model.",
+    "stream disconnected before completion: MOCK",
+    "reconnecting... 1/5",
+    "Reconnecting.. 1/5",
+    "Reconnecting",
+    "MOCK Reconnecting... 1/5",
+    " Reconnecting... 1/5",
+    "Reconnecting... 1/5\nMOCK",
+    "Reconnecting... 1/5\rMOCK",
+    "Reconnecting..." + "x" * 501,
+    None,
+    5,
+    ["Reconnecting... 1/5"],
+    {"text": "Reconnecting... 1/5"},
+])  # fmt: skip
+def test_every_other_top_level_error_fails_the_context_though_its_turn_completed(message):
+    for at in range(6):
+        assert problems(with_events(message, at=at)) == [RETRY_PROBLEM.format(n=1)]
+
+
+def test_an_error_event_with_no_message_fails_and_each_one_counts():
+    rec = codex_record()
+    rec["events"][2:2] = [{"type": "error"}, {"type": "error", "message": "MOCK"}, {"type": "error", "message": "Reconnecting... 1/5"}]
+    assert problems(rec) == [RETRY_PROBLEM.format(n=2)]
+
+
+def test_the_reconnecting_words_excuse_no_item_and_the_items_notice_excuses_no_event():
+    assert problems(with_item({"id": "item_1", "type": "error", "message": "Reconnecting... 1/5"})) == ITEM_PROBLEM
+    assert problems(with_events(FALLBACK)) == [RETRY_PROBLEM.format(n=1)]
+
+
+def test_the_reconnecting_notice_does_not_stand_in_for_a_completed_turn():
+    rec = with_events("Reconnecting... 5/5")
+    rec["events"] = [e for e in rec["events"] if e.get("type") != "turn.completed"]
+    assert problems(rec) == ["stream: turns: 1 started, 0 completed, 0 failed, last turn.started"]

@@ -16,8 +16,10 @@ prompt as sent) and checks, by family:
   name, and sets only features switched off and the five values in `CODEX_SETTINGS`. Codex applies each
   `-c` key as a dotted path into one configuration tree, in order, so no key may appear twice or lie on
   another's path (`features.memories.x` under `features.memories`), whatever space or quotes stand
-  around a name. The stream holds one turn, started and completed, and none failed; an error event the
-  provider reports on the way, such as a retried connection, fails nothing by itself. A read-only Codex
+  around a name. The stream holds one turn, started and completed, and none failed. Of the errors Codex
+  writes on the way, two notices of a dropped connection fail nothing: that it is reconnecting, an event
+  (`CODEX_RETRY`), and that the connection came back over HTTPS, an item (`CODEX_NOTICE`). Every other
+  error event or item fails the context. A read-only Codex
   session keeps a shell, so the stream check is what fails a context that runs a command. An isolated
   ephemeral Codex session leaves no served-model record that Subfleet can attest, so the pin in the
   launch record is the evidence; the audit records the model the answer names.
@@ -62,6 +64,10 @@ CODEX_ITEMS = {"agent_message", "reasoning", "todo_list"}
 # complete. Codex writes the cause after the fixed words. Any other error item fails the context, such
 # as Codex's notice that it ignored a setting.
 CODEX_NOTICE = re.compile(r"Falling back from WebSockets to HTTPS transport\.[^\r\n]{0,200}")
+# The one top-level `error` event that fails nothing: Codex's notice that it is trying a dropped connection
+# again. Codex writes the count of tries or the cause after the fixed word, on one line. The turn check still
+# needs the turn to complete. Any other top-level error fails the context.
+CODEX_RETRY = re.compile(r"Reconnecting\.\.\.[^\r\n]{0,500}")
 CODEX_FLAGS = (
     "--json",  # the stream this audit reads
     "--ephemeral",
@@ -229,6 +235,11 @@ def _kind(item: dict) -> str:
     """A Codex item's type. One that is no text counts as a kind of its own, which no message or note has."""
     kind = item.get("type")
     return kind if isinstance(kind, str) else ""
+
+
+def _retry(message) -> bool:
+    """Whether a top-level error event's message is Codex's reconnecting notice (`CODEX_RETRY`)."""
+    return isinstance(message, str) and CODEX_RETRY.fullmatch(message) is not None
 
 
 def _allowed(item: dict) -> bool:
@@ -447,6 +458,9 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     other = set(calls) | seen
     if other:
         problems.append(f"the context called tools or raised errors: {len(other)} kind(s) of item beyond messages, reasoning and to-do notes")
+    stray = sum(e.get("type") == "error" and not _retry(e.get("message")) for e in evs)
+    if stray:
+        problems.append(f"stream: {stray} error event(s) beyond Codex's reconnecting notice")
     final, why = codex_final(evs)
     if why:
         problems.append(f"stream: {why}")

@@ -23,7 +23,8 @@ def problems(kind, rec):
     return out["problems"]
 
 
-# Finding 1: a top-level error event is no audit rule of its own; the turn check decides.
+# Finding 1: Codex's reconnecting notice, a top-level error event, fails nothing; the turn check decides. Every
+# other top-level error fails (tests/test_r3_unify.py).
 
 
 def test_a_reconnect_notice_before_a_completed_turn_passes():
@@ -59,7 +60,7 @@ def test_an_error_with_no_completed_turn_fails_through_the_turn_check(tail, why)
 
 
 def test_an_error_item_still_fails_as_an_item_beyond_messages_and_notes():
-    """Only the rule on top-level error events went; the item rule stands as it was."""
+    """The reconnecting notice is an event; an error item stays under the item rule."""
     rec = codex_record()
     rec["events"].insert(3, {"type": "item.completed", "item": {"type": "error", "message": "MOCK"}})
     assert problems("codex", rec) == ["the context called tools or raised errors: 1 kind(s) of item beyond messages, "
