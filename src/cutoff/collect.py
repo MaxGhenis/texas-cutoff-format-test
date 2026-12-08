@@ -82,7 +82,8 @@ def archived(job_id: str) -> dict | None:
     """A finished job that Subfleet's retention moved to its archive, which `subfleet runs show` no
     longer knows: put its files back with `subfleet retention restore`, then read the job and attempt
     rows the archive keeps, in the shape `runs show` gives. None when there is no such archive or the
-    restore fails."""
+    restore has not finished (`restored`), so the attempt stays submitted and the next collection
+    tries again."""
     if not JOB_ID.fullmatch(job_id):
         return None
     rows_path = paths.JOBS.parent / "archive" / job_id / "rows.json"
@@ -92,14 +93,36 @@ def archived(job_id: str) -> dict | None:
         attempts = [a for a in rows["attempts"] if a.get("job_id") == job_id]
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
-    if not (paths.JOBS / job_id).is_dir():
+    if not restored(job_id, attempts):
         try:
             proc = subprocess.run(["subfleet", "retention", "restore", job_id], capture_output=True, text=True, timeout=120)
         except subprocess.TimeoutExpired:
+            proc = None
+        if proc is None or proc.returncode != 0 or not (paths.JOBS / job_id).is_dir():
+            # Subfleet's restore never writes over a folder, so one that stopped partway waits for a person.
+            print(f"holding {job_id}: Subfleet could not restore it from its archive; its attempt waits until a "
+                  "restore finishes (clear any folder a stopped restore left under Subfleet's jobs)")  # fmt: skip
             return None
-        if proc.returncode != 0 or not (paths.JOBS / job_id).is_dir():
-            return None
+        marker = paths.PRIVATE / "restored" / job_id
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(store.now() + "\n")
     return {"job": jobs[0] if jobs else {}, "attempts": attempts}
+
+
+def restored(job_id: str, attempts: list[dict]) -> bool:
+    """Whether an archived job's files are back under Subfleet's jobs: its folder is there and either a
+    restore by this package finished (a marker in the private store) or each lane attempt that answered
+    holds every file `judge` reads. The folder alone proves nothing: a restore that stops partway leaves it."""
+    if not (paths.JOBS / job_id).is_dir():
+        return False
+    if (paths.PRIVATE / "restored" / job_id).exists():
+        return True
+    done = [paths.JOBS / str(a["attempt_id"]) for a in attempts if a.get("state") == "succeeded" and a.get("attempt_id")]
+    return bool(done) and all(
+        all((d / n).is_file() for n in ("launch.json", "finalization.json", "prompt.sent.md"))
+        and ((d / "stream.jsonl").is_file() or (d / "stdout").is_file())
+        for d in done
+    )
 
 
 def prior_decisions() -> dict[str, str]:
@@ -180,6 +203,25 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
     return record
 
 
+def lane_launches(info: dict, folder: Path) -> list[str]:
+    """The launch shape of each lane attempt in the job that left a launch record, answered or not, with
+    each record copied to `folder` as `launch.lane<k>.json`. A lane that failed before Subfleet launched
+    the provider left none and adds nothing."""
+    shapes = []
+    for k, lane in enumerate(info.get("attempts") or [], 1):
+        aid = lane.get("attempt_id") if isinstance(lane, dict) else None
+        record = paths.JOBS / str(aid) / "launch.json"
+        try:
+            shape = audit.launch_shape(json.loads(record.read_text())) if aid else None
+        except (OSError, ValueError):
+            shape = None
+        if shape:
+            folder.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(record, folder / f"launch.lane{k}.json")
+            shapes.append(shape)
+    return shapes
+
+
 def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
     """Bring one submitted attempt up to date. Returns whether its state changed."""
     info = show(att["job_id"])
@@ -189,13 +231,15 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
     if job.get("state") not in FINISHED:
         return False
     att["job_state"], att["finished_at"] = job.get("state"), job.get("finished_at")
+    folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
+    # Every lane that started, answered or not, shows its launch to the dry run that cleared the attempt.
+    att["lane_launch_shapes"] = lane_launches(info, folder)
     done = [a for a in info.get("attempts", []) if a.get("state") == "succeeded"]
     if not done:
         # A job that ended before any lane started it (cancelled or expired in the queue) never ran.
         att["state"] = "lost" if info.get("attempts") else "withdrawn"
         return True
     src = paths.JOBS / done[-1]["attempt_id"]
-    folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
     folder.mkdir(parents=True, exist_ok=True)
     for name in KEPT:
         if (src / name).exists():

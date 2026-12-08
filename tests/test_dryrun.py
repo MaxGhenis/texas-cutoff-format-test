@@ -317,6 +317,25 @@ def test_a_change_that_is_undone_brings_its_dry_run_back_and_no_other_setup_can_
     assert len(lanes) == 1
 
 
+@pytest.mark.parametrize("variant", ["exact", "CRLF", "a line feed added", "the last line feed gone"])
+@pytest.mark.parametrize("family", design.FAMILIES)
+def test_dry_run_collect_checks_the_prompt_as_sent_byte_for_byte(lanes, family, variant):
+    """Review run 5: reading the sent prompt as text turned CRLF into a line feed before the check."""
+    sent = {"exact": dryrun.PROMPT, "CRLF": dryrun.PROMPT.replace("\n", "\r\n"), "a line feed added": dryrun.PROMPT + "\n",
+            "the last line feed gone": dryrun.PROMPT.rstrip("\n")}[variant]  # fmt: skip
+    dryrun.main(family=family, show=lambda job_id: None)
+    job = dryrun.read_meta(family)["attempts"][-1]["job_id"]
+    write_attempt(paths.JOBS / job / "a1", family, GOOD)
+    (paths.JOBS / job / "a1" / "prompt.sent.md").write_bytes(sent.encode())
+    info = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": f"{job}/a1"}]}
+    dryrun.main(family=family, show=lambda job_id: info if job_id == job else None)
+    att = dryrun.read_meta(family)["attempts"][0]
+    if variant == "exact":
+        assert att["state"] == "passed", att["problems"]
+    else:
+        assert att["state"] == "failed" and att["problems"] == ["the prompt as sent differs from the dry-run prompt"]
+
+
 def test_a_current_dry_run_given_another_prompt_fails(lanes):
     dryrun.main(family="sol", show=lambda job_id: None)
     other = dryrun.PROMPT + "MOCK addition\n"
@@ -515,3 +534,147 @@ def test_a_dry_run_collected_before_shapes_were_recorded_reads_its_shape_from_it
     write_attempt(folder, fam, GOOD)
     att = {"attempt": 1, "state": "passed"}
     assert dryrun.shape(fam, att) == audit.launch_shape(json.loads((folder / "launch.json").read_text()))
+
+
+# ------------------------------------------------------------- the dry run that cleared each context
+
+
+def pass_dry_run(fam: str, finished_at) -> str:
+    """Send and collect a MOCK dry run of the family that passes, its job finished at `finished_at`; returns its
+    launch shape."""
+    dryrun.main(family=fam, show=lambda job_id: None)
+    job = dryrun.read_meta(fam)["attempts"][-1]["job_id"]
+    write_attempt(paths.JOBS / job / "a1", fam, GOOD)
+    info = {"job": {"state": "succeeded", "finished_at": finished_at}, "attempts": [{"state": "succeeded", "attempt_id": f"{job}/a1"}]}
+    dryrun.main(family=fam, show=lambda job_id: info if job_id == job else None)
+    assert dryrun.passed(fam)
+    return audit.launch_shape(record(fam, GOOD)["launch"])
+
+
+def dispatch_one(fam: str, monkeypatch, sent_at: str) -> tuple[dict, dict]:
+    """Send the family's first context through `cutoff dispatch`, at `sent_at` by the store's clock; returns its
+    design row and attempt."""
+    folder = paths.PRIVATE / "prompts"
+    folder.mkdir(parents=True, exist_ok=True)
+    hashes = {}
+    for pid in {r["prompt"] for r in store.design_rows()}:
+        (folder / f"{pid}.md").write_text(f"MOCK prompt {pid}\n")
+        hashes[pid] = dryrun.hashlib.sha256(f"MOCK prompt {pid}\n".encode()).hexdigest()
+    monkeypatch.setattr(dispatch, "prompt_hashes", lambda: hashes)
+    monkeypatch.setattr(store, "now", lambda: sent_at)
+    assert dispatch.main(family=fam, limit=1) == 0
+    row = next(r for r in store.design_rows() if store.read_meta(r["context"])["attempts"])
+    return row, store.read_meta(row["context"])["attempts"][-1]
+
+
+def lane_folder(fam: str, folder, launch_changed: bool) -> None:
+    """A MOCK lane attempt's files; with `launch_changed`, Subfleet removed one more variable than the dry run saw."""
+    write_attempt(folder, fam, GOOD)
+    if launch_changed:
+        launch = json.loads((folder / "launch.json").read_text())
+        launch["env_remove"] = [*(launch.get("env_remove") or []), "MOCK_NEW_VARIABLE"]
+        (folder / "launch.json").write_text(json.dumps(launch))
+
+
+def test_a_context_sent_in_the_second_its_dry_run_finished_and_launched_otherwise_leaves_it_behind(lanes, monkeypatch):
+    """Review run 5's first case, end to end: the dry run finishes and the changed context goes out in one second."""
+    fam, second = "opus", "2026-11-20T10:00:00Z"
+    own = pass_dry_run(fam, second)
+    row, att = dispatch_one(fam, monkeypatch, second)
+    assert att["dryrun_attempt"] == 1  # the context's record names the dry run that cleared it
+    lane_folder(fam, paths.JOBS / att["job_id"] / "a1", launch_changed=True)
+    done = {"job": {"state": "succeeded", "finished_at": second}, "attempts": [{"state": "succeeded", "attempt_id": f"{att['job_id']}/a1"}]}
+    monkeypatch.setattr(collect, "show", lambda job_id: done)
+    collect.main()
+    assert store.read_meta(row["context"])["attempts"][0]["launch_shape"] not in (None, own)
+    assert dryrun.launched_otherwise(fam, dryrun.read_meta(fam)["attempts"][0]) == [f"{row['context']} a1"]
+    assert dryrun.standing(fam) == "due"
+
+
+@pytest.mark.parametrize("finished_at", [None, "MOCK-time"])
+def test_the_dry_run_that_cleared_a_context_answers_for_its_launch_with_no_clock_to_read(lanes, monkeypatch, finished_at):
+    """Attribution reads the context's record of the dry run that cleared it, not the two jobs' times."""
+    fam = "sol"
+    pass_dry_run(fam, finished_at)
+    row, att = dispatch_one(fam, monkeypatch, "2026-11-20T11:00:00Z")
+    lane_folder(fam, paths.JOBS / att["job_id"] / "a1", launch_changed=True)
+    done = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": f"{att['job_id']}/a1"}]}
+    monkeypatch.setattr(collect, "show", lambda job_id: done)
+    collect.main()
+    assert dryrun.standing(fam) == "due"
+
+
+@pytest.mark.parametrize(
+    "lane_attempts, drifts",
+    [
+        ([("failed", True)], True),  # review run 5's second case: the lane started, changed and gave no answer
+        ([("failed", None)], False),  # the lane left no launch record: nothing to count
+        ([("failed", True), ("succeeded", False)], True),  # an earlier lane launched otherwise, a later one answered
+        ([("failed", None), ("failed", None)], False),
+    ],
+)
+def test_every_lane_that_started_shows_its_launch_and_a_missing_record_counts_for_nothing(lanes, monkeypatch, lane_attempts, drifts):
+    fam = "opus"
+    own = pass_dry_run(fam, "2026-11-20T10:00:00Z")
+    row, att = dispatch_one(fam, monkeypatch, "2026-11-20T11:00:00Z")
+    rows = []
+    for k, (state, changed) in enumerate(lane_attempts, 1):
+        folder = paths.JOBS / att["job_id"] / f"a{k}"
+        lane_folder(fam, folder, launch_changed=bool(changed))
+        if changed is None:
+            (folder / "launch.json").unlink()  # the lane failed before Subfleet launched the provider
+        rows.append({"state": state, "attempt_id": f"{att['job_id']}/a{k}"})
+    info = {"job": {"state": rows[-1]["state"], "finished_at": "2026-11-20T11:30:00Z"}, "attempts": rows}
+    monkeypatch.setattr(collect, "show", lambda job_id: info)
+    collect.main()
+    att = store.read_meta(row["context"])["attempts"][0]
+    assert (att["state"] == "lost") == (rows[-1]["state"] == "failed")
+    assert bool(set(att.get("lane_launch_shapes") or []) - {own}) == drifts
+    assert dryrun.standing(fam) == ("due" if drifts else "passed")
+    kept = sorted(p.name for p in (store.contexts_dir() / row["context"] / "a1").glob("launch.lane*.json"))
+    assert kept == [f"launch.lane{k}.json" for k, (_, changed) in enumerate(lane_attempts, 1) if changed is not None]
+
+
+@pytest.mark.parametrize("finished, sent", [("2026-11-20T10:00:00", "2026-11-20T11:00:00Z"),
+                                            ("2026-11-20T10:00:00Z", "2026-11-20T11:00:00")])  # fmt: skip
+def test_a_time_with_no_zone_reads_as_utc_and_never_stops_the_tick(finished, sent):
+    """Review run 5: a dry run's finish with no zone beside a context's UTC time raised TypeError in standing()."""
+    dryrun.write_meta(meta("opus", "passed", finished_at=finished, launch_shape="MOCK-tested"))
+    context_attempt("opus", "2026-11-20T09:00:00Z", "MOCK-earlier")
+    assert dryrun.standing("opus") == "passed"  # sent before the dry run finished
+    context_attempt("opus", sent, "MOCK-changed", which=1)
+    assert dryrun.standing("opus") == "due"
+
+
+def write_policy(policy: dict) -> None:
+    """A MOCK Subfleet policy where the store's Subfleet folder keeps it."""
+    paths.JOBS.parent.mkdir(parents=True, exist_ok=True)
+    (paths.JOBS.parent / "policy.json").write_text(json.dumps(policy))
+
+
+def test_the_signature_covers_what_subfleets_policy_resolves_the_pin_to(monkeypatch):
+    """The launch takes the pinned model's id and effort from Subfleet's policy, so a dry run counts only for those."""
+    unread = dryrun.signature("sol")
+    policy = {"models": {"sol61": {"provider": "codex", "id": "gpt-6.1-sol", "effort": "ultra", "priority": 2},
+                         "opus": {"provider": "claude", "id": "claude-opus-5-5", "priority": 3}},
+              "retired": {"MOCK-old": "sol61"}, "caps": {"MOCK": 1}}  # fmt: skip
+    write_policy(policy)
+    sig = dryrun.signature("sol")
+    assert sig != unread and dryrun.provider_policy("sol")["model"] == {"provider": "codex", "id": "gpt-6.1-sol", "effort": "ultra"}
+    for change, same in (
+        (lambda p: p["models"]["sol61"].update(priority=9), True),  # routing order, not the launch
+        (lambda p: p["caps"].update(MOCK=2), True),
+        (lambda p: p["models"]["opus"].update(id="MOCK-model"), True),  # the other model's entry
+        (lambda p: p["models"]["sol61"].update(effort="MOCK-effort"), False),
+        (lambda p: p["models"]["sol61"].update(id="MOCK-model"), False),
+        (lambda p: p.update(env={"pass": ["MOCK_VAR"]}), False),
+    ):
+        changed = json.loads(json.dumps(policy))
+        change(changed)
+        write_policy(changed)
+        assert (dryrun.signature("sol") == sig) == same, changed
+    write_policy(policy)
+    monkeypatch.setattr(design, "PIN", {**design.PIN, "sol": "MOCK-old"})  # a retired alias resolves as Subfleet does
+    assert dryrun.provider_policy("sol")["model"]["id"] == "gpt-6.1-sol"
+    (paths.JOBS.parent / "policy.json").write_text("MOCK not JSON")
+    assert dryrun.provider_policy("sol") is None

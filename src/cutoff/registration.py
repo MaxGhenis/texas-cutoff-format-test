@@ -9,8 +9,9 @@ since the stamp and every file added to the registered folders, with the deviati
 it holds the file's path and the first twelve characters of its new SHA-256 (or, for a file that is
 gone, the path and the word "removed"), so a record for one change does not cover the next.
 
-The local check parses the OpenTimestamps proof and compares its SHA-256 to the list
-(`stamped_digest`). Calendar and Bitcoin verification are separate.
+The local check parses the whole OpenTimestamps proof, needs a calendar's pending receipt or a Bitcoin
+attestation in it, and compares its SHA-256 to the list (`stamped_digest`). The report says which of
+the two the proof holds (`attestations`). Calendar and Bitcoin verification are separate.
 """
 
 from __future__ import annotations
@@ -66,17 +67,32 @@ def scope() -> list[str]:
     return sorted(found - set(AFTER_THE_STAMP))
 
 
-def stamped_digest() -> str | None:
-    """The digest in a well-formed SHA-256 proof with a calendar or Bitcoin attestation."""
+def _proof() -> DetachedTimestampFile | None:
+    """The OpenTimestamps proof, parsed to its last byte, or None when it is missing or does not parse."""
     try:
         data = (REGISTRATION / "SHA256SUMS.ots").read_bytes()
-        proof = DetachedTimestampFile.deserialize(BytesDeserializationContext(data))
-    except (OSError, DeserializationError):
+        return DetachedTimestampFile.deserialize(BytesDeserializationContext(data))
+    except (OSError, ValueError, DeserializationError):
         return None
-    if not isinstance(proof.file_hash_op, OpSHA256) or not any(
-        isinstance(attestation, (PendingAttestation, BitcoinBlockHeaderAttestation))
-        for _, attestation in proof.timestamp.all_attestations()
-    ):
+
+
+def _held(proof: DetachedTimestampFile) -> dict:
+    found = [attestation for _, attestation in proof.timestamp.all_attestations()]
+    return {"pending": sum(isinstance(a, PendingAttestation) for a in found),
+            "bitcoin": sorted({a.height for a in found if isinstance(a, BitcoinBlockHeaderAttestation)})}  # fmt: skip
+
+
+def attestations() -> dict | None:
+    """What the proof holds: how many calendars' pending receipts, and the Bitcoin blocks that attest it.
+    None when the proof does not parse."""
+    proof = _proof()
+    return None if proof is None else _held(proof)
+
+
+def stamped_digest() -> str | None:
+    """The digest in a well-formed SHA-256 proof with a calendar or Bitcoin attestation."""
+    proof = _proof()
+    if proof is None or not isinstance(proof.file_hash_op, OpSHA256) or not any(_held(proof).values()):
         return None
     return proof.file_digest.hex()
 
@@ -173,7 +189,8 @@ def changes() -> dict:
         named_in = [f"prereg/{p.name}" for p, text in records if rel in text and mark in text]
         changed.append({"file": rel, "state": state, "deviations": named_in})
     problems = stamp_problems()
-    return {"registered": True, "stamped": not problems, "stamp_problems": problems, "changed": changed}
+    return {"registered": True, "stamped": not problems, "stamp_problems": problems, "attestations": attestations(),
+            "changed": changed}  # fmt: skip
 
 
 def unrecorded(ch: dict) -> list[str]:
@@ -188,8 +205,13 @@ def describe(ch: dict) -> list[str]:
         if ch.get("stamp_problems"):
             return ["Registration: the proof stands without its list (prereg/registration/SHA256SUMS is missing)."]
         return ["Registration: none found (prereg/registration/SHA256SUMS is missing)."]
-    if ch["stamped"]:
-        lines = ["Registration: the list matches its OpenTimestamps proof (checked offline)."]
+    if ch["stamped"] and (blocks := (ch.get("attestations") or {}).get("bitcoin")):
+        lines = [f"Registration: the list matches its OpenTimestamps proof, which holds a Bitcoin attestation at "
+                 f"block {', '.join(map(str, blocks))} (checked offline; compare that block's Merkle root to "
+                 "verify it)."]  # fmt: skip
+    elif ch["stamped"]:
+        lines = ["Registration: the list matches its OpenTimestamps proof, which holds only a calendar's pending "
+                 "receipt, with no Bitcoin attestation yet (checked offline)."]  # fmt: skip
     else:
         lines = ["Registration: NOT STAMPED: " + "; ".join(ch.get("stamp_problems") or ["no proof"]) + "."]
     if not ch["changed"]:

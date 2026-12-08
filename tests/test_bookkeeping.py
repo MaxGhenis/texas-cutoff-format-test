@@ -6,11 +6,12 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import shutil
 import subprocess
 from types import SimpleNamespace
 
 import pytest
-from opentimestamps.core.notary import PendingAttestation
+from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, LitecoinBlockHeaderAttestation, PendingAttestation
 from opentimestamps.core.op import OpSHA256
 from opentimestamps.core.serialize import BytesSerializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile
@@ -23,6 +24,7 @@ from cutoff.jump import KEYS, QUESTIONS
 ROWS = store.design_rows()
 REAL_SANDBOX_PROBLEMS = dispatch.sandbox_problems  # read at import, before any fixture stubs it
 REAL_DRYRUN_PASSED = dispatch.dryrun.passed  # read at import, before the `ready` fixture stubs it
+REAL_REGISTRATION_PROBLEMS = dispatch.registration_problems  # likewise
 
 
 def meta(*states):
@@ -94,11 +96,12 @@ def write_manifest(names, change=None):
     (registration.REGISTRATION / "SHA256SUMS").write_text("\n".join(lines) + "\n")
 
 
-def mock_stamp() -> None:
-    """Serialize a MOCK pending attestation without contacting a calendar."""
+def mock_stamp(*attestations) -> None:
+    """Serialize a MOCK proof of the list, by default with a pending attestation, without contacting a calendar."""
     with (registration.REGISTRATION / "SHA256SUMS").open("rb") as f:
         proof = DetachedTimestampFile.from_fd(OpSHA256(), f)
-    proof.timestamp.attestations.add(PendingAttestation("https://mock.invalid"))
+    for attestation in attestations or (PendingAttestation("https://mock.invalid"),):
+        proof.timestamp.attestations.add(attestation)
     serialized = BytesSerializationContext()
     proof.serialize(serialized)
     (registration.REGISTRATION / "SHA256SUMS.ots").write_bytes(serialized.getbytes())
@@ -162,9 +165,55 @@ def test_the_analysis_reports_changed_files_and_never_a_clean_bill_without_a_lis
     write_manifest(("src/cutoff/jump.py",))
     mock_stamp()
     assert registration.describe(registration.changes()) == [
-        "Registration: the list matches its OpenTimestamps proof (checked offline).",
+        "Registration: the list matches its OpenTimestamps proof, which holds only a calendar's pending receipt, "
+        "with no Bitcoin attestation yet (checked offline).",
         "Every registered file matches the list, and the list covers every registered file.",
     ]
+
+
+@pytest.mark.parametrize(
+    "attestations, held, words",
+    [
+        ((PendingAttestation("https://mock.invalid"),), {"pending": 1, "bitcoin": []}, "only a calendar's pending receipt"),
+        ((BitcoinBlockHeaderAttestation(900001),), {"pending": 0, "bitcoin": [900001]}, "a Bitcoin attestation at block 900001"),
+        ((PendingAttestation("https://mock.invalid"), BitcoinBlockHeaderAttestation(900001)), {"pending": 1, "bitcoin": [900001]},
+         "a Bitcoin attestation at block 900001"),
+    ],
+)
+def test_the_report_tells_a_calendar_receipt_from_a_bitcoin_attestation(capsys, attestations, held, words):
+    """Review run 5: the report called a proof stamped whether a calendar or Bitcoin stood behind it."""
+    write_manifest(("src/cutoff/jump.py",))
+    mock_stamp(*attestations)
+    ch = registration.changes()
+    assert ch["stamped"] and ch["attestations"] == held
+    line = registration.describe(ch)[0]
+    assert words in line and ("Bitcoin attestation at block" in line) == bool(held["bitcoin"])
+    assert cli.main(["registration"]) == 0 and words in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("proof", ["no list", "header only", "truncated", "no calendar or Bitcoin attestation"])
+def test_dispatch_refuses_without_the_list_and_a_whole_proof(ready, monkeypatch, capsys, proof):
+    """Review run 5: a file with the proof's header and the list's digest, and nothing after, let a context go.
+    Round 1: with only `registration_problems()` gone from dispatch, every test still passed."""
+    monkeypatch.setattr(dispatch, "registration_problems", REAL_REGISTRATION_PROBLEMS)
+    pass_one("opus"), pass_one("sol")
+    ots = registration.REGISTRATION / "SHA256SUMS.ots"
+    if proof != "no list":
+        write_manifest(registration.STIMULUS)
+        digest = hashlib.sha256((registration.REGISTRATION / "SHA256SUMS").read_bytes()).digest()
+        if proof == "header only":
+            ots.write_bytes(DetachedTimestampFile.HEADER_MAGIC + b"\x01\x08" + digest)
+        elif proof == "truncated":
+            mock_stamp()
+            ots.write_bytes(ots.read_bytes()[:-3])
+        else:
+            mock_stamp(LitecoinBlockHeaderAttestation(1))
+    assert dispatch.main() == 1 and ready == []
+    out = capsys.readouterr().out
+    assert out.startswith("refusing to dispatch: ") and "sent" not in out
+    write_manifest(registration.STIMULUS)
+    mock_stamp()
+    assert dispatch.main() == 0 and len(ready) == 2 * dispatch.MAX_IN_FLIGHT  # it goes once the list and a whole proof stand
 
 
 def test_the_proof_binds_the_list(capsys):
@@ -551,6 +600,32 @@ def test_study_prompt_must_match_the_hash_saved_at_dispatch(monkeypatch, registe
     assert rec["problems"] == ["the prompt as sent differs from the registered prompt"]
 
 
+SENT_VARIANTS = {
+    "exact": lambda p: p, "CRLF": lambda p: p.replace("\n", "\r\n"), "a line feed added": lambda p: p + "\n",
+    "the last line feed gone": lambda p: p.rstrip("\n"),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("variant", SENT_VARIANTS)
+def test_collect_checks_the_prompt_as_sent_byte_for_byte(monkeypatch, registered_prompt, variant):
+    """Review run 5: reading the sent prompt as text turned CRLF into a line feed before the check."""
+    folder = attempt_folder(fenced(answer()))
+    lane = paths.JOBS / "MOCK-job" / "a1"
+    shutil.copytree(folder, lane)
+    shutil.rmtree(folder)  # collect copies the lane's own files
+    (lane / "prompt.sent.md").write_bytes(SENT_VARIANTS[variant](mock_prompt(GRID["prompt"])).encode())
+    info = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-job/a1"}]}
+    monkeypatch.setattr(collect, "show", lambda job_id: info)
+    meta = {"context": GRID["context"], "attempts": [
+        {"attempt": 1, "job_id": "MOCK-job", "prompt_sha256": registered_prompt, "state": "submitted"}]}  # fmt: skip
+    assert collect.collect_attempt(GRID, meta, meta["attempts"][0])
+    att = meta["attempts"][0]
+    if variant == "exact":
+        assert att["state"] == "passed", att["problems"]
+    else:
+        assert att["state"] == "failed" and att["problems"] == ["the prompt as sent differs from the registered prompt"]
+
+
 def test_an_answer_that_fails_the_check_fails(registered_prompt):
     rec = collect.judge(GRID, attempt_folder("MOCK: no JSON here"))
     assert rec["state"] == "failed" and any(p.startswith("answer:") for p in rec["problems"])
@@ -670,6 +745,51 @@ def test_an_unknown_job_with_no_archive_or_a_failed_restore_reads_as_none(monkey
     (archive / "rows.json").write_text(json.dumps({"rows": {"jobs": [], "attempts": []}}))
     assert collect.show("20261114-123739-tcf-MOCK-a2") is None  # the restore failed
     assert collect.archived("../../etc") is None
+
+
+def test_a_restore_that_stops_partway_leaves_the_attempt_to_collect_later(monkeypatch, registered_prompt):
+    """Review run 5: a restore failed after it made the job's folder, and the next collection took the folder for
+    the restored job and failed the attempt for want of its files."""
+    job_id = "20261114-123739-tcf-MOCK-a1"
+    rows = {"jobs": [{"job_id": job_id, "state": "succeeded", "finished_at": "2026-11-14T20:03:34Z"}],
+            "attempts": [{"job_id": job_id, "attempt_id": f"{job_id}/a1", "state": "succeeded", "lane_id": "MOCK"}]}  # fmt: skip
+    for jid in (job_id, "20261114-123739-tcf-MOCK-a2"):
+        (paths.JOBS.parent / "archive" / jid).mkdir(parents=True)
+        archived_rows = json.loads(json.dumps(rows).replace(job_id, jid))
+        (paths.JOBS.parent / "archive" / jid / "rows.json").write_text(json.dumps({"job_id": jid, "rows": archived_rows}))
+    kept = paths.PRIVATE / "MOCK-archived-attempt"
+    shutil.copytree(attempt_folder(fenced(answer())), kept)  # the attempt's files, as the archive holds them
+    shutil.rmtree(store.contexts_dir() / GRID["context"])
+    restores = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["subfleet", "runs", "show"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="MOCK: unknown job")
+        assert cmd[:3] == ["subfleet", "retention", "restore"]
+        restores.append(cmd[3])
+        folder = paths.JOBS / cmd[3]
+        if folder.exists():  # Subfleet's restore never writes over a folder that is there
+            return SimpleNamespace(returncode=1, stdout="", stderr="MOCK: exists")
+        if len(restores) == 1:  # the first stops once it has made the job's folder
+            (folder / "a1").mkdir(parents=True)
+            return SimpleNamespace(returncode=1, stdout="", stderr="MOCK: stopped")
+        shutil.copytree(kept, folder / "a1")
+        return SimpleNamespace(returncode=0, stdout="{}", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    meta = {"context": GRID["context"], "attempts": [
+        {"attempt": 1, "job_id": job_id, "prompt_sha256": registered_prompt, "state": "submitted"}]}  # fmt: skip
+    for _ in range(2):
+        assert not collect.collect_attempt(GRID, meta, meta["attempts"][0])
+        assert meta["attempts"][0]["state"] == "submitted"  # nothing consumed: the next collection tries again
+    assert restores == [job_id, job_id]
+    shutil.rmtree(paths.JOBS / job_id)  # a person clears the folder the stopped restore left
+    assert collect.collect_attempt(GRID, meta, meta["attempts"][0])
+    assert meta["attempts"][0]["state"] == "passed", meta["attempts"][0]["problems"]
+    assert collect.show(job_id) is not None and len(restores) == 3  # restored once: no restore after it finished
+    # A job whose files are all back, as a person's own restore leaves them, reads without another restore.
+    shutil.copytree(kept, paths.JOBS / "20261114-123739-tcf-MOCK-a2" / "a1")
+    assert collect.show("20261114-123739-tcf-MOCK-a2")["attempts"][0]["state"] == "succeeded" and len(restores) == 3
 
 
 def test_a_context_launched_otherwise_holds_its_model_until_a_new_dry_run_passes(ready, monkeypatch, capsys):

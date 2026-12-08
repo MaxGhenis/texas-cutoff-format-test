@@ -11,19 +11,21 @@ blinded reading (`cutoff flags`): a clean reading passes the dry run, and a cont
 and holds the model.
 
 A dry run counts only for what it tried (`signature`): the `subfleet run` arguments this package
-gives, the dry-run prompt and the folder's notes. When any of them changes, earlier dry runs stop
-counting and the model needs a new one. An earlier dry run still gets collected and judged when its
-job ends, against the prompt its job was given, and keeps the state it earned; it just no longer
-counts (`outputs/dryrun.json` marks each attempt `current` or not). So a change that is later undone
-brings its dry runs back, and no caller can discard another's; a context sent under the change in
-another launch shape still leaves them behind (below). A change inside Subfleet or a
+gives, the dry-run prompt, the folder's notes, and what Subfleet's policy names for the pin before any
+launch (`provider_policy`: the model's provider, id and effort, and the policy's environment rule).
+When any of them changes, earlier dry runs stop counting and the model needs a new one. An earlier
+dry run still gets collected and judged when its job ends, against the prompt its job was given, and
+keeps the state it earned; it just no longer counts (`outputs/dryrun.json` marks each attempt
+`current` or not). So a change that is later undone
+brings its dry runs back, and no caller can discard another's. A change inside Subfleet or a
 provider's CLI leaves the signature alone, so each dry run and context also records the shape of the
 launch Subfleet made (`audit.launch_shape`): the provider's arguments, apart from the session id and
-answer file that name each job, its folder and the environment variables it removed. A passed dry
-run stops counting once a context sent while it counted shows another shape (`drifted`), and the
-model waits for a new dry run, which `cutoff tick` sends. A second passed dry run left behind that way
-holds the model for a person. The audit still checks every context's launch against the arguments it
-allows.
+answer file that name each job, its folder and the environment variables it removed. A context's
+attempt records the shape of every lane that started it, and the dry run that cleared it
+(`dryrun_attempt`, from `authorizing`). A passed dry run stops counting once a context it cleared
+shows another shape (`drifted`), and the model waits for a new dry run, which `cutoff tick` sends. A
+second passed dry run left behind that way holds the model for a person. The audit still checks every
+context's launch against the arguments it allows.
 
 The dry run sends no study text, so it checks only the sandbox and may run before the registration's
 stamp. Dispatch holds a model until its dry run has passed. A dry run that ends with no answer goes
@@ -42,7 +44,7 @@ import re
 import shutil
 import subprocess
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 
 from . import audit, design, paths, store
 from .prompts import HEADLESS_MARKER
@@ -88,15 +90,32 @@ def write_meta(meta: dict) -> None:
     (folder() / f"{meta['family']}.json").write_text(json.dumps(meta, indent=1) + "\n")
 
 
+def provider_policy(family: str) -> dict | None:
+    """What Subfleet's policy names for the family's pin before any launch: the model's provider, id and
+    effort (the launch's `--model` or `-m` and its effort setting) and the policy's environment rule.
+    The pin resolves as Subfleet resolves it: a model's name, a retired alias, or a model's id. Routing
+    order, caps and lanes stay out. None when the policy cannot be read."""
+    try:
+        policy = json.loads((paths.JOBS.parent / "policy.json").read_text())
+        models, pin = policy["models"], design.PIN[family]
+        name = pin if pin in models else (policy.get("retired") or {}).get(pin)
+        if name not in models:
+            name = next(k for k, m in models.items() if isinstance(m, dict) and m.get("id") == pin)
+        return {"model": {k: models[name].get(k) for k in ("provider", "id", "effort")}, "env": policy.get("env")}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, StopIteration):
+        return None
+
+
 def signature(family: str) -> str:
     """A hash of what a dry run tries: the launch's arguments (all but the prompt's path, the job's
-    name and its request id), the dry-run prompt, and the folder's notes."""
+    name and its request id), the dry-run prompt, the folder's notes, and what Subfleet's policy names
+    for the pin (`provider_policy`)."""
     from . import build
 
     cmd = command(family, 1)
     own = {"-p", "-n", "--request-id"}
     argv = [x for i, x in enumerate(cmd) if x not in own and (i == 0 or cmd[i - 1] not in own)]
-    tried = [argv, PROMPT, build.CANARY_TEXT, sorted(build.CANARY_FILES)]
+    tried = [argv, PROMPT, build.CANARY_TEXT, sorted(build.CANARY_FILES), provider_policy(family)]
     return hashlib.sha256(json.dumps(tried).encode()).hexdigest()
 
 
@@ -107,10 +126,13 @@ def current(family: str) -> list[dict]:
 
 
 def _when(stamp) -> datetime | None:
+    """A recorded time, or None when it does not read as one. Subfleet and `store.now` both write UTC, so a
+    time with no zone (an older or hand-written record) reads as UTC."""
     try:
-        return datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+        when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return when.replace(tzinfo=timezone.utc) if when.tzinfo is None else when
 
 
 def shape(family: str, att: dict) -> str | None:
@@ -125,39 +147,53 @@ def shape(family: str, att: dict) -> str | None:
 
 
 def launched_otherwise(family: str, att: dict) -> list[str]:
-    """The family's context attempts ("<context> a<n>") that Subfleet launched in another shape
-    (`audit.launch_shape`) while this dry run counted: sent after its job finished and, once a later
-    current dry run passed, no later than that one's job finished. Contexts go out only while a dry run
-    counts, so these are the launches it vouched for and did not try."""
-    own, since = shape(family, att), _when(att.get("finished_at"))
-    if not own or since is None:
+    """The family's context attempts ("<context> a<n>") that this dry run cleared and that a lane started
+    in another shape (`audit.launch_shape`): the launches it vouched for and did not try. Dispatch
+    records the dry run that cleared each attempt (`dryrun_attempt`). An attempt sent before it did so
+    counts by time: sent no earlier than this dry run's job finished and, once a later current dry run
+    passed, before that one's job finished. A lane that left no launch record counts for nothing."""
+    own = shape(family, att)
+    if not own:
         return []
+    since = _when(att.get("finished_at"))
     later = [_when(a.get("finished_at")) for a in current(family) if a["state"] == "passed"]
-    until = min((t for t in later if t is not None and t > since), default=None)
+    until = min((t for t in later if t is not None and since is not None and t > since), default=None)
     out = []
     for r in store.design_rows():
         if r["family"] != family:
             continue
         for a in store.read_meta(r["context"])["attempts"]:
-            sent = _when(a.get("dispatched_at"))
-            # Jobs can finish and the next context can be sent within the same recorded second.
-            if (a.get("launch_shape") and a["launch_shape"] != own and sent is not None and sent >= since
-                    and (until is None or sent < until)):  # fmt: skip
+            shapes = {s for s in [a.get("launch_shape"), *(a.get("lane_launch_shapes") or [])] if s}
+            if not shapes - {own}:
+                continue
+            if a.get("dryrun_attempt") is not None:
+                cleared = a["dryrun_attempt"] == att["attempt"]
+            else:  # jobs can finish and the next context go out within the same recorded second
+                sent = _when(a.get("dispatched_at"))
+                cleared = since is not None and sent is not None and sent >= since and (until is None or sent < until)
+            if cleared:
                 out.append(f"{r['context']} a{a['attempt']}")
     return out
 
 
 def drifted(family: str, att: dict) -> int:
-    """How many context attempts Subfleet launched otherwise while this dry run counted."""
+    """How many context attempts this dry run cleared that Subfleet launched otherwise."""
     return len(launched_otherwise(family, att))
+
+
+def authorizing(family: str) -> dict | None:
+    """The dry run that clears the family's contexts now: the latest current one that passed and that no
+    context it cleared has left behind. None when none does (`standing` is then not `passed`)."""
+    cleared = [a for a in current(family) if a["state"] == "passed" and not drifted(family, a)]
+    return cleared[-1] if cleared else None
 
 
 def standing(family: str) -> str:
     """passed; live (a dry run awaits its job); review (its `prior_context` awaits the blinded reading);
     held (two failed dry runs, three with no answer, one read as contaminated, or two passed ones that
     later launches left behind, and none counting); or due. Only dry runs of the current launch count
-    (`current`), and a passed one stops counting once a context sent after it shows another launch
-    shape (`drifted`): the model then needs a new one."""
+    (`current`), and a passed one stops counting once a context it cleared shows another launch shape
+    (`drifted`): the model then needs a new one."""
     atts = current(family)
     states = [a["state"] for a in atts]
     left = sum(a["state"] == "passed" and drifted(family, a) > 0 for a in atts)

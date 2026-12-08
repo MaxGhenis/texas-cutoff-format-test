@@ -10,7 +10,8 @@ stamped list exists, the briefs and the four design tables that name the stimulu
 `design/prompts.csv` gives it. It also refuses while the sandbox folder holds anything besides the two
 notes with their built text (`sandbox_problems`).
 
-Dry run: a family sends nothing until its dry run has passed (`dryrun.py`).
+Dry run: a family sends nothing until its dry run has passed (`dryrun.py`), and each attempt records the
+dry run that cleared it (`dryrun_attempt`), which answers for that attempt's launch.
 
 Pilot: until a family's first context passes, it runs one context at a time, and two failed answers
 or three runs with no answer, with none passed, hold it until a person sends the next by hand (`pilot`).
@@ -146,6 +147,7 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
         # Each model's room first, then one pass down the seeded order (design/contexts.csv), so the
         # two models' contexts go out in the order the seed set, each within its own cap.
         room: dict[str, int] = {}
+        cleared_by: dict[str, int | None] = {}
         for fam in design.FAMILIES:
             if family and fam != family:
                 continue
@@ -155,6 +157,7 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
             if not dryrun.passed(fam):
                 print(f"holding {fam}: its dry run has not passed (cutoff dryrun)")
                 continue
+            cleared_by[fam] = (dryrun.authorizing(fam) or {}).get("attempt")
             cap, why, by_hand = pilot(rows, metas, fam)
             lift = pilot_ok and (by_hand or not why)
             if why and not lift:
@@ -197,6 +200,7 @@ def main(wave: int | None = None, family: str | None = None, limit: int | None =
                         "job_id": job_id,
                         "command": cmd,
                         "prompt_sha256": hashes[r["prompt"]],
+                        "dryrun_attempt": cleared_by.get(fam),
                         "dispatched_at": store.now(),
                         "state": "submitted",
                     }
