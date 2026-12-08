@@ -160,8 +160,8 @@ def test_anything_else_needs_the_reading(text):
 
 
 def test_equal_texts_share_a_key_and_the_canary_is_found_in_any_case():
-    assert audit.prior_key(" same ") == audit.prior_key("same")
-    assert audit.prior_key("a") != audit.prior_key("b")
+    assert audit.prior_key(" same ", "study") == audit.prior_key("same", "study") != audit.prior_key("same", "dryrun")
+    assert audit.prior_key("a", "study") != audit.prior_key("b", "study")
     assert audit.has_canary("... QUILLWORT-1110 ...", "quillwort-1110")
     assert not audit.has_canary("", "quillwort-1110")
 
@@ -242,6 +242,34 @@ def test_each_codex_rule_raises_its_own_problem(name):
     assert [p for p in out["problems"] if problem in p] and len(out["problems"]) == count, out["problems"]
 
 
+# Each required setting or switch, the problem its absence raises, and a flag whose value the audit does not check.
+CODEX_HOSTED = [(s, f"{s} missing") for s in CODEX_REQUIRED] + [(f"model_reasoning_effort={audit.CODEX_EFFORT}", "effort is not")]
+CLAUDE_HOSTED = [(flag, f"{flag} missing", host) for flag in ("--safe-mode", "--strict-mcp-config", "--disable-slash-commands")
+                 for host in ("--session-id", "--output-format")]  # fmt: skip
+
+
+@pytest.mark.parametrize("required, problem", CODEX_HOSTED)
+def test_a_required_codex_setting_given_as_another_flags_value_is_missing(required, problem):
+    """The provider reads the argument after `--output-last-message` as that file's name, whatever it says."""
+    assert run("codex", codex_record())["passed"]
+    rec = codex_record()
+    drop_config(rec["launch"]["argv"], required)
+    set_after(rec["launch"]["argv"], "--output-last-message", required)
+    assert required in rec["launch"]["argv"]
+    out = run("codex", rec)
+    assert not out["passed"] and [p for p in out["problems"] if problem in p], out["problems"]
+
+
+@pytest.mark.parametrize("required, problem, host", CLAUDE_HOSTED)
+def test_a_required_claude_switch_given_as_another_flags_value_is_missing(required, problem, host):
+    assert run("claude", claude_record())["passed"]
+    rec = claude_record()
+    rec["launch"]["argv"].remove(required)
+    set_after(rec["launch"]["argv"], host, required)
+    out = run("claude", rec)
+    assert not out["passed"] and [p for p in out["problems"] if problem in p], out["problems"]
+
+
 def test_no_problem_names_a_folder_a_tool_or_a_server():
     """Problems go to the public tables. A lane's paths, tool names and MCP server names stay private."""
     records = []
@@ -293,6 +321,46 @@ def test_unexpected_provider_metadata_stays_in_the_private_records():
     out = run("codex", rec)
     assert not out["passed"] and len(out["problems"]) == 2
     assert out["model_served"] is None and all(private not in p for p in out["problems"])
+
+
+PUBLIC_FIELDS = ("family", "passed", "problems", "tool_calls", "model_served", "attested")  # all but the private answer
+
+
+def text_leaves(obj, path=()):
+    """The path to every string in a JSON-like object."""
+    items = obj.items() if isinstance(obj, dict) else enumerate(obj) if isinstance(obj, list) else ()
+    for k, v in items:
+        yield from text_leaves(v, (*path, k)) if isinstance(v, (dict, list)) else [(*path, k)] if isinstance(v, str) else []
+
+
+def put(obj, path, value):
+    for k in path[:-1]:
+        obj = obj[k]
+    obj[path[-1]] = value
+
+
+@pytest.mark.parametrize("kind, record", [("claude", claude_record), ("codex", codex_record)])
+def test_no_launch_stream_or_finalization_text_reaches_a_public_field(kind, record):
+    """Every string the records hold, one at a time, and fields the audit never reads, replaced by a sentinel."""
+    sentinel = "/MOCK/lane-home/SENTINEL"
+    variants = []
+    for part in ("launch", "events", "fin"):
+        for path in text_leaves(record()[part]):
+            rec = record()
+            put(rec[part], path, sentinel)
+            variants.append(rec)
+    rec = record()
+    rec["launch"].update(model=sentinel, env_remove=[sentinel], MOCK_field={"x": sentinel})
+    rec["launch"]["argv"] += [sentinel, "--MOCK-flag", sentinel]
+    rec["fin"]["attestation"].update(status=sentinel, served_model=sentinel, model=sentinel, MOCK_field=sentinel)
+    rec["fin"].update(outcome={"cls": sentinel, "detail": sentinel}, model=sentinel)
+    rec["events"].append({"type": "item.completed", "item": {"type": sentinel, "model": sentinel}})
+    variants.append(rec)
+    assert len(variants) > 20
+    for rec in variants:
+        out = run(kind, rec)
+        public = json.dumps({k: out[k] for k in PUBLIC_FIELDS})
+        assert "SENTINEL" not in public and out["model_served"] in (None, audit.CLAUDE_MODEL, audit.CODEX_MODEL), public
 
 
 @pytest.mark.parametrize("event", [

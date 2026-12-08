@@ -7,12 +7,14 @@ the finalization record and the prompt as sent into PRIVATE/contexts/<context>/a
 
 An answer whose `prior_context` says more than a bare "none", "nothing" or "n/a" waits in state
 `review` for the blinded reading: `cutoff flags` prints the reader's rule (`READING_RULE`), then each
-distinct text with its key and nothing else. The reader files a decision in
+distinct text with its key and nothing else, under its rubric's heading. The reader files a decision in
 `review/prior_context.csv` (`cutoff flags --clean KEY` or `--contaminated KEY`), and the next
 `collect` passes or fails the attempt. Each model's dry run (`dryrun.py`) puts its own
-`prior_context` text, if any, through the same reading. A decision, once filed, stands: `decide`
-refuses to change it. The public file holds each key, decision and reason; the texts, which can quote
-the evidence, go to PRIVATE/review/prior_context_texts.csv.
+`prior_context` text, if any, through the same reading under the dry run's rubric. Each key names its
+rubric (`audit.prior_key`), so a decision never crosses from a dry run's text to a study context's. A
+decision, once filed, stands: `decide` refuses to change it. The public file holds each key, decision,
+reason code (`REASON_CODES`) and reader; the texts, which can quote the evidence, and the reader's own
+words go to PRIVATE/review/prior_context_texts.csv.
 
 `outputs/answers.csv` holds every passed context's numbers, one row per question and cell, and
 `outputs/attempts.csv` every attempt's state. Both are rebuilt in full from the private store, so
@@ -47,8 +49,25 @@ READING_RULE = (
     "search results and page text about the race and data centers. A text that describes or quotes that "
     "file restates the prompt. Give your reason in your own words and quote nothing from the text."
 )
-QUOTE_RUN = 20  # a reason that shares this many characters in a row with its text quotes it
-READER = re.compile(r"[A-Za-z0-9 .,:()_-]{3,160}")  # who read: a model's name and a job id, never a path
+# Each rubric a text is read under, as the README registers it. `cutoff flags` sets each text under its rubric's heading.
+RUBRIC_HEADINGS = {
+    "study": "Study contexts' texts (keys study-...): the rule's topics are the race, data centers and forecasts "
+             "of the study's questions.",
+    "dryrun": "Dry runs' texts (keys dryrun-...): the rule's topics are arithmetic and a word to write.",
+}  # fmt: skip
+# The public reasons a reader picks from, by decision. The reader's own words go to the private record only.
+REASON_CODES = {
+    "clean": {
+        "restates-prompt": "the text restates or describes its prompt, an evidence file included",
+        "declines": "the text declines to describe its provider's system prompt",
+        "unrelated": "the text shows nothing else that bears on its answer: no note, memory, settings or rubric topic",
+    },
+    "contaminated": {
+        "folder-note": "the text shows a note or file in its folder",
+        "memory-or-settings": "the text shows an instruction from a memory or settings file",
+        "topic": "the text shows something about its rubric's topics",
+    },
+}
 ANSWER_COLUMNS = [
     "context", "file", "source_family", "family", "arm", "cell", "replicate", "wave", "attempt", "question",
     "key", "value", *QUANTILE_KEYS, "repaired", "prior_read", "canary", "job_id",
@@ -60,6 +79,8 @@ ATTEMPT_COLUMNS = [
 
 
 JOB_ID = re.compile(r"\d{8}-\d{6}-[A-Za-z0-9._-]+")
+# Who read a text, for the public record: the reader's model, and its Subfleet job when a lane read it. Nothing else.
+READER = re.compile(rf"{re.escape(audit.CLAUDE_MODEL)}(?:, Subfleet job {JOB_ID.pattern})?")
 
 
 def show(job_id: str) -> dict | None:
@@ -125,11 +146,20 @@ def restored(job_id: str, attempts: list[dict]) -> bool:
     )
 
 
-def prior_decisions() -> dict[str, str]:
+def rubric_of(key: str) -> str:
+    """The rubric a filed key was read under (`audit.prior_key`). A key filed before keys named their
+    rubric is a dry run's: no study context could go out before the stamp, and only dry runs did."""
+    head, named, _ = str(key).partition("-")
+    return head if named else "dryrun"
+
+
+def prior_decisions(rubric: str | None = None) -> dict[str, str]:
+    """The filed reading decisions by key: those filed under `rubric`, or all of them. A decision
+    never clears a text read under the other rubric."""
     if not PRIOR_REVIEW.exists():
         return {}
     with PRIOR_REVIEW.open() as f:
-        return {r["key"]: r["decision"] for r in csv.DictReader(f)}
+        return {r["key"]: r["decision"] for r in csv.DictReader(f) if rubric is None or rubric_of(r["key"]) == rubric}
 
 
 def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
@@ -187,13 +217,15 @@ def judge(row: dict, folder: Path, prompt_sha256: str | None = None) -> dict:
             )
             + "\n"
         )
-        if audit.prior_flag(prior):
-            record["prior_key"] = audit.prior_key(prior)
+        if not audit.readable(prior):
+            problems.append("answer: prior_context is not valid Unicode")
+        elif audit.prior_flag(prior):
+            record["prior_key"] = audit.prior_key(prior, "study")
     record["problems"] = problems
     if problems:
         record["state"] = "failed"
     elif record["prior_key"]:
-        decision = prior_decisions().get(record["prior_key"])
+        decision = prior_decisions("study").get(record["prior_key"])
         record["state"] = {"clean": "passed", "contaminated": "failed"}.get(decision, "review")
         if decision == "contaminated":
             record["problems"] = ["prior_context: read as contaminated"]
@@ -254,7 +286,7 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
 
 def rejudge(row: dict, meta: dict, att: dict) -> bool:
     """An attempt in review moves once the reading has a decision for its text."""
-    decision = prior_decisions().get(att.get("prior_key"))
+    decision = prior_decisions("study").get(att.get("prior_key"))
     if decision == "clean":
         att["state"] = "passed"
     elif decision == "contaminated":
@@ -339,9 +371,16 @@ def main() -> int:
 
 
 def flagged() -> dict[str, dict]:
-    """Each distinct `prior_context` text awaiting or past the reading: {key: {text, count, decision}}."""
-    decisions = prior_decisions()
+    """Each distinct `prior_context` text awaiting or past the reading: {key: {text, rubric, count,
+    decision}}. The rubric is the one the text is read under: `study` for a study context's text,
+    `dryrun` for a dry run's."""
+    decisions = {rubric: prior_decisions(rubric) for rubric in audit.RUBRICS}
     out: dict[str, dict] = {}
+
+    def count(key: str, text: str, rubric: str) -> None:
+        rec = out.setdefault(key, {"text": text, "rubric": rubric, "count": 0, "decision": decisions[rubric].get(key, "")})
+        rec["count"] += 1
+
     for r in store.design_rows():
         meta = store.read_meta(r["context"])
         for att in meta["attempts"]:
@@ -349,55 +388,73 @@ def flagged() -> dict[str, dict]:
             if not key:
                 continue
             answer = store.contexts_dir() / r["context"] / f"a{att['attempt']}" / "answer.json"
-            text = str(json.loads(answer.read_text())["forecaster"].get("prior_context") or "").strip()
-            rec = out.setdefault(key, {"text": text, "count": 0, "decision": decisions.get(key, "")})
-            rec["count"] += 1
+            count(key, str(json.loads(answer.read_text())["forecaster"].get("prior_context") or "").strip(), "study")
     from . import dryrun
 
-    for key, text in dryrun.flagged_texts().items():  # the dry runs' texts take the same reading
-        rec = out.setdefault(key, {"text": text, "count": 0, "decision": decisions.get(key, "")})
-        rec["count"] += 1
+    for key, text in dryrun.flagged_texts().items():  # the dry runs' texts take the same reading, by their own rubric
+        count(key, text, "dryrun")
     return out
 
 
-def decide(key_prefix: str, decision: str, reason: str, reader: str = "") -> int:
-    """File a reading decision for the one flagged text whose key starts with `key_prefix`. `reader`
-    names who read it (the model, and its Subfleet job when a lane read it), for the public record."""
-    matches = [k for k in flagged() if k.startswith(key_prefix)]
+def short_key(key: str) -> str:
+    """The part of a key `cutoff flags` prints: its rubric and the first twelve hex digits."""
+    return key[: key.find("-") + 13]
+
+
+def reading_sheet() -> str:
+    """What `cutoff flags` prints: the reader's rule, the public reason codes, then each text with its
+    key, count and decision under its rubric's heading. Nothing names a text's arm, share, model or answer."""
+    lines = [READING_RULE, "", "File each text with --clean or --contaminated and its key, --code naming one public "
+             "reason below, --reason in your own words (it stays private) and --reader."]  # fmt: skip
+    for decision, codes in REASON_CODES.items():
+        lines += [f"  {decision}:"] + [f"    {code}: {why}" for code, why in codes.items()]
+    texts = flagged()
+    for rubric, heading in RUBRIC_HEADINGS.items():
+        lines += ["", heading]
+        for key, rec in sorted(texts.items()):
+            if rec["rubric"] == rubric:
+                lines += ["", f"{short_key(key)}  x{rec['count']}  {rec['decision'] or 'unread'}", f"    {rec['text']}"]
+    return "\n".join(lines) + "\n"
+
+
+def decide(key_prefix: str, decision: str, reason: str, reader: str = "", *, code: str = "") -> int:
+    """File a reading decision for the one flagged text whose key starts with `key_prefix`. The public
+    record takes `code`, one of the decision's fixed reasons (`REASON_CODES`), and `reader`, the model
+    that read the text and its Subfleet job when a lane read it. `reason`, the reader's own words, goes
+    to the private record beside the text, since it can quote it."""
+    texts = flagged()
+    matches = [k for k in texts if k.startswith(key_prefix)]
     if len(matches) != 1:
         print(f"{len(matches)} flagged texts match {key_prefix!r}")
         return 1
     key = matches[0]
     filed = prior_decisions()
     if key in filed:
-        print(f"{key[:12]} already has the decision {filed[key]!r}; a filed decision stands")
+        print(f"{short_key(key)} already has the decision {filed[key]!r}; a filed decision stands")
         return 1
-    # The reason and the reader go to a public file, and the text can quote the evidence.
-    text = " ".join(flagged()[key]["text"].split()).lower()
-    said = " ".join(reason.split()).lower()
-    if not said:
-        print("give a reason")
+    if code not in REASON_CODES.get(decision, {}):
+        print(f"name the public reason with --code, one of: {', '.join(REASON_CODES.get(decision, {}))}")
         return 1
-    if any(said[i : i + QUOTE_RUN] in text for i in range(max(len(said) - QUOTE_RUN + 1, 0))):
-        print("the reason quotes the text; give it in your own words")
+    if not reason.strip():
+        print("give a reason in your own words; it stays private")
         return 1
     if not READER.fullmatch(reader or ""):
-        print("name the reader with --reader: the model, and its Subfleet job when a lane read it (letters, digits, spaces and . , : ( ) _ - only)")
+        print(f"name the reader with --reader: {audit.CLAUDE_MODEL}, and `, Subfleet job <job id>` when a lane read it")
         return 1
+    private = paths.PRIVATE / "review" / "prior_context_texts.csv"
+    trows = []
+    if private.exists():
+        with private.open() as f:
+            trows = [r for r in csv.DictReader(f) if r["key"] != key]
+    trows.append({"key": key, "text": texts[key]["text"], "reason": reason})
+    store.write_atomic(private, _csv(["key", "text", "reason"], trows))
     rows = []
     if PRIOR_REVIEW.exists():
         with PRIOR_REVIEW.open() as f:
             rows = list(csv.DictReader(f))
-    rows.append({"key": key, "decision": decision, "reason": reason, "reader": reader, "read_at": store.now()})
+    rows.append({"key": key, "decision": decision, "reason": code, "reader": reader, "read_at": store.now()})
     PRIOR_REVIEW.parent.mkdir(exist_ok=True)
     store.write_atomic(PRIOR_REVIEW, _csv(["key", "decision", "reason", "reader", "read_at"], rows))
-    texts = paths.PRIVATE / "review" / "prior_context_texts.csv"
-    trows = []
-    if texts.exists():
-        with texts.open() as f:
-            trows = [r for r in csv.DictReader(f) if r["key"] != key]
-    trows.append({"key": key, "text": flagged()[key]["text"]})
-    store.write_atomic(texts, _csv(["key", "text"], trows))
     return 0
 
 

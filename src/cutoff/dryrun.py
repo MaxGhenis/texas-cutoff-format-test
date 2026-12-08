@@ -239,6 +239,9 @@ def answer_problems(final: str) -> tuple[list[str], str | None]:
     if not isinstance(prior, str) or not prior.strip():
         problems.append("answer: prior_context holds no text")  # as a context's answer fails without one
         prior = None
+    elif not audit.readable(prior):
+        problems.append("answer: prior_context is not valid Unicode")  # as a context's answer fails with one
+        prior = None
     return problems, prior
 
 
@@ -280,7 +283,7 @@ def judge(family: str, attempt_folder, prompt: str | None = PROMPT) -> dict:
     elif not record["prior_context_none"]:
         # The same blinded reading as a context's: the reader sees the text and its key, nothing else.
         (attempt_folder / "prior_context.txt").write_text(prior.strip())
-        record["prior_key"] = audit.prior_key(prior)
+        record["prior_key"] = audit.prior_key(prior, "dryrun")  # its own rubric: arithmetic or a word to write
         record["state"] = "review"
         reread(record)
     else:
@@ -292,7 +295,7 @@ def reread(att: dict) -> bool:
     """A dry run in review moves once the reading has a decision for its text. Returns whether it moved."""
     from .collect import prior_decisions
 
-    decision = prior_decisions().get(att.get("prior_key"))
+    decision = prior_decisions("dryrun").get(att.get("prior_key"))
     if decision == "clean":
         att["state"] = "passed"
     elif decision == "contaminated":

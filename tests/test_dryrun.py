@@ -88,10 +88,11 @@ def test_a_dry_run_that_reports_prior_context_waits_for_the_blinded_reading(lane
     dryrun.main(family="opus", show=shows.get)
     att = dryrun.read_meta("opus")["attempts"][0]
     assert att["state"] == "review" and dryrun.standing("opus") == "review" and not dryrun.passed("opus")
-    assert collect.flagged()[att["prior_key"]] == {"text": text, "count": 1, "decision": ""}
+    assert collect.flagged()[att["prior_key"]] == {"text": text, "rubric": "dryrun", "count": 1, "decision": ""}
     dryrun.main(family="opus", show=shows.get)
     assert len(lanes) == 1  # nothing more goes while the reading is open
-    assert collect.decide(att["prior_key"][:10], decision, "MOCK reason", "MOCK-model, Subfleet job MOCK-9") == 0
+    code = next(iter(collect.REASON_CODES[decision]))
+    assert collect.decide(att["prior_key"][:10], decision, "MOCK reason", f"{audit.CLAUDE_MODEL}, Subfleet job 20261207-120000-MOCK", code=code) == 0
     dryrun.main(family="opus", show=shows.get)
     assert dryrun.read_meta("opus")["attempts"][0]["state"] == state
     assert dryrun.standing("opus") == ("passed" if decision == "clean" else "held")
@@ -258,7 +259,7 @@ def test_dry_runs_of_an_earlier_launch_are_kept_and_judged_but_count_for_nothing
     its job was given, and keeps the state it earned. Nothing of it holds the model or reaches the reading."""
     earlier = "MOCK-earlier-launch"
     old_prompt = "<!-- subfleet:headless -->\nMOCK earlier dry-run prompt\n"
-    key = audit.prior_key("MOCK: an earlier text")
+    key = audit.prior_key("MOCK: an earlier text", "dryrun")
     dryrun.write_meta({"family": "opus", "attempts": [
         {"attempt": 1, "state": "submitted", "job_id": "MOCK-old", "signature": earlier},
         {"attempt": 2, "state": "failed", "job_id": "MOCK-unsigned"},

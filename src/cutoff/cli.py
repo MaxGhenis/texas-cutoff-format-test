@@ -7,7 +7,7 @@
     cutoff dryrun [--family F [--again]]
                                 each model's dry run of the closed setup, which dispatch waits for
     cutoff tick                 collect, the dry runs, the replicate rule once wave 1 has finished, then dispatch
-    cutoff flags [--clean KEY | --contaminated KEY] [--reason TEXT] [--reader WHO]
+    cutoff flags [--clean KEY | --contaminated KEY] [--code CODE] [--reason TEXT] [--reader WHO]
                                 the blinded reading of prior_context texts (collect.py)
     cutoff replicates           apply the registered replicate rule to wave 1 (writes design/replicates.json)
     cutoff analyze              the registered analysis (outputs/); INTERIM while any context stays open
@@ -45,7 +45,8 @@ def main(argv=None) -> int:
     fl = sub.add_parser("flags")
     fl.add_argument("--clean", default=None)
     fl.add_argument("--contaminated", default=None)
-    fl.add_argument("--reason", default="")
+    fl.add_argument("--code", default="", help="the public reason: a code `cutoff flags` lists for the decision")
+    fl.add_argument("--reason", default="", help="the reason in your own words, kept private")
     fl.add_argument("--reader", default="", help="who read the text: the model, and its Subfleet job if a lane read it")
     sub.add_parser("replicates")
     sub.add_parser("analyze")
@@ -116,10 +117,9 @@ def main(argv=None) -> int:
             if not a.reason:
                 print("give --reason")
                 return 1
-            return collect.decide(a.clean or a.contaminated, "clean" if a.clean else "contaminated", a.reason, a.reader)
-        print(collect.READING_RULE + "\n")
-        for key, rec in sorted(collect.flagged().items()):
-            print(f"{key[:12]}  x{rec['count']}  {rec['decision'] or 'unread'}\n    {rec['text']}\n")
+            decision = "clean" if a.clean else "contaminated"
+            return collect.decide(a.clean or a.contaminated, decision, a.reason, a.reader, code=a.code)
+        print(collect.reading_sheet())
         return 0
     if a.cmd == "replicates":
         from . import analysis

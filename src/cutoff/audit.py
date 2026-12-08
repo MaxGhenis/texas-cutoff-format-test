@@ -19,13 +19,17 @@ prompt as sent) and checks, by family:
   that Subfleet can attest, so the pin in the launch record is the evidence; the audit records the
   model the answer names.
 - **Both:** the context called no tool; the prompt it received matches its registered prompt, byte
-  for byte; and its working folder is the sandbox.
+  for byte; and its working folder is the sandbox. The audit reads a launch's arguments once, as the
+  provider does (`_Launch`): a flag that takes a value takes the next argument, so a required setting
+  or switch given as another flag's value counts as missing.
 
-Each problem the audit reports goes to the public tables, so a problem gives a count where a list
-would name a lane's tools, servers or folders. The private records keep the detail.
+Each problem the audit reports goes to the public tables, so a problem gives a count or a fixed text
+where a list would name a lane's tools, servers, folders or models, and the public model field names
+the pinned model or nothing. The private records keep the detail.
 
 Separately, `prior_flag` marks an answer whose `forecaster.prior_context` says more than "none",
-for the blinded reading the README describes, and `has_canary` reports whether a text carries the
+for the blinded reading the README describes, `prior_key` files its text under its rubric (a study
+context's or a dry run's), and `has_canary` reports whether a text carries the
 sandbox's code word. `collect` and `dryrun` give it the whole stream Subfleet keeps, so the word fails
 a context wherever that stream carries it: its answer or an earlier message. Neither provider's stream
 keeps the model's reasoning text as launched, so the check cannot see a word named only there.
@@ -74,10 +78,6 @@ def events(stream: str) -> list[dict]:
     return out
 
 
-def _after(argv: list, flag: str):
-    return argv[argv.index(flag) + 1] if flag in argv and argv.index(flag) + 1 < len(argv) else None
-
-
 def _normal(argv: list) -> list[str]:
     """The launch's arguments with each `--flag=value` split in two, so both spellings read alike."""
     out: list[str] = []
@@ -90,24 +90,41 @@ def _normal(argv: list) -> list[str]:
     return out
 
 
-def _values(argv: list, flag: str) -> list:
-    """Every value the launch gives `flag`. A flag given twice has two; the provider would read one."""
-    return [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == flag]
+class _Launch:
+    """A launch's arguments after the first `skip`, read once as the provider reads them: a valued flag
+    takes the next argument as its value, whatever that says, so a required setting or switch counts
+    only where the provider would read it as one. The audit names every argument a correct launch
+    holds, so a new flag, an alias or a second copy of a flag fails the context instead of passing
+    unseen."""
 
+    def __init__(self, argv: list, bare: set, valued: set, skip: int):
+        self.flags: set[str] = set()  # the bare flags given
+        self.values: dict[str, list[str]] = {}  # each valued flag's values, in order
+        self.unknown = 0  # arguments the audit does not know, and a valued flag with no value
+        i = skip
+        while i < len(argv):
+            if argv[i] in valued and i + 1 < len(argv):
+                self.values.setdefault(argv[i], []).append(argv[i + 1])
+                i += 2
+                continue
+            if argv[i] in bare:
+                self.flags.add(argv[i])
+            else:
+                self.unknown += 1
+            i += 1
+        self.config = [str(v).split("=", 1) for v in self.values.get("-c", [])]  # each `-c` as [key, value]
 
-def _unknown(argv: list, bare: set, valued: set, skip: int) -> tuple[int, list[str]]:
-    """How many arguments after the first `skip` the audit does not know, and each valued flag given
-    more than once. The audit names every argument a correct launch holds, so a new flag, an alias or
-    a second copy of a flag fails the context instead of passing unseen."""
-    unknown, seen, i = 0, [], skip
-    while i < len(argv):
-        if argv[i] in valued:
-            seen.append(argv[i])
-            i += 2
-            continue
-        unknown += argv[i] not in bare
-        i += 1
-    return unknown, sorted({f for f in seen if seen.count(f) > 1 and f != "-c"})
+    def value(self, flag: str):
+        """The value the launch gives `flag`, the first when it gives several (each then raises its own problem)."""
+        return self.values[flag][0] if self.values.get(flag) else None
+
+    def repeated(self) -> list[str]:
+        """Each valued flag but `-c` given more than once."""
+        return sorted(f for f, v in self.values.items() if len(v) > 1 and f != "-c")
+
+    def given(self) -> set[str]:
+        """The bare flags and each `-c key=value`, as the provider reads them."""
+        return self.flags | {f"{kv[0]}={kv[1]}" for kv in self.config if len(kv) == 2}
 
 
 # Every argument a correct Claude Code launch holds (Subfleet's isolated mode, read on 2026-11-14).
@@ -169,27 +186,26 @@ def sent_prompt(sent: str | bytes, registered: str | bytes) -> dict:
 def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict:
     problems: list[str] = []
     evs = events(stream)
-    argv = _normal(launch.get("argv") or [])
-    if _after(argv, "--model") != CLAUDE_MODEL:
+    args = _Launch(_normal(launch.get("argv") or []), CLAUDE_BARE, CLAUDE_VALUED, 1)
+    if args.value("--model") != CLAUDE_MODEL:
         problems.append(f"launch: model is not {CLAUDE_MODEL}")
-    tools = set((_after(argv, "--tools") or "").split(","))
+    tools = set((args.value("--tools") or "").split(","))
     if not tools <= CLAUDE_TOOLS:
         problems.append(f"launch: {len(tools - CLAUDE_TOOLS)} tool(s) beyond the three file-reading tools")
-    if _after(argv, "--setting-sources") != "":
+    if args.value("--setting-sources") != "":
         problems.append("launch: setting sources are not empty")
     for flag in ("--safe-mode", "--strict-mcp-config", "--disable-slash-commands"):
-        if flag not in argv:
+        if flag not in args.flags:
             problems.append(f"launch: {flag} missing")
-    if _after(argv, "--permission-mode") != "plan":
+    if args.value("--permission-mode") != "plan":
         problems.append("launch: not in plan mode")
-    unknown, repeated = _unknown(argv, CLAUDE_BARE, CLAUDE_VALUED, 1)
-    if unknown:
-        problems.append(f"launch: {unknown} argument(s) the audit does not know")
-    for flag in repeated:
-        problems.append(f"launch: {flag} appears {len(_values(argv, flag))} times")
-    if not set((_after(argv, "--allowedTools") or "").split(",")) - {""} <= CLAUDE_TOOLS:
+    if args.unknown:
+        problems.append(f"launch: {args.unknown} argument(s) the audit does not know")
+    for flag in args.repeated():
+        problems.append(f"launch: {flag} appears {len(args.values[flag])} times")
+    if not set((args.value("--allowedTools") or "").split(",")) - {""} <= CLAUDE_TOOLS:
         problems.append("launch: the allowed tools go beyond the three file-reading tools")
-    for payload in _values(argv, "--settings"):
+    for payload in args.values.get("--settings", []):
         # Subfleet passes one inline setting, an environment variable for its own watchdog. Anything
         # else (a hook, a model, a permission) would change what the context can do or see.
         try:
@@ -200,14 +216,14 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         if not (isinstance(setting, dict) and set(setting) == {"env"} and isinstance(env, dict)
                 and all(isinstance(k, str) and isinstance(v, str) for k, v in env.items())):  # fmt: skip
             problems.append("launch: --settings holds more than environment variables")
-    for payload in _values(argv, "--mcp-config"):
+    for payload in args.values.get("--mcp-config", []):
         try:
             servers = json.loads(payload)
         except (ValueError, TypeError):
             servers = None
         if servers != {"mcpServers": {}}:
             problems.append("launch: --mcp-config names a server")
-    for folder in _values(argv, "--add-dir"):
+    for folder in args.values.get("--add-dir", []):
         if not _same_folder(folder, sandbox):
             problems.append("launch: --add-dir names a folder other than the sandbox")
     if not _same_folder(launch.get("cwd"), sandbox):
@@ -293,28 +309,27 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     problems: list[str] = []
     evs = events(stream)
     argv = _normal(launch.get("argv") or [])
-    if _after(argv, "-m") != CODEX_MODEL:
+    args = _Launch(argv, CODEX_BARE, CODEX_VALUED, 2)
+    if args.value("-m") != CODEX_MODEL:
         problems.append(f"launch: model is not {CODEX_MODEL}")
+    given = args.given()  # a required setting counts only as a `-c` value, and a switch only as a flag
     for flag in CODEX_FLAGS:
-        if flag not in argv:
+        if flag not in given:
             problems.append(f"launch: {flag} missing")
-    if f"model_reasoning_effort={CODEX_EFFORT}" not in argv:
+    if f"model_reasoning_effort={CODEX_EFFORT}" not in given:
         problems.append(f"launch: effort is not {CODEX_EFFORT}")
-    if _after(argv, "--sandbox") != "read-only":
+    if args.value("--sandbox") != "read-only":
         problems.append("launch: the sandbox is not read-only")
-    unknown, repeated = _unknown(argv, CODEX_BARE, CODEX_VALUED, 2)
-    if argv[:2] != ["codex", "exec"]:
-        unknown += 1
+    unknown = args.unknown + (argv[:2] != ["codex", "exec"])
     if unknown:
         problems.append(f"launch: {unknown} argument(s) the audit does not know")
-    for flag in repeated:
-        problems.append(f"launch: {flag} appears {len(_values(argv, flag))} times")
-    settings = [str(v).split("=", 1) for v in _values(argv, "-c")]
-    keys = [kv[0] for kv in settings]
+    for flag in args.repeated():
+        problems.append(f"launch: {flag} appears {len(args.values[flag])} times")
+    keys = [kv[0] for kv in args.config]
     if sorted({k for k in keys if keys.count(k) > 1}):
         # A later `-c` for the same key would override the value this audit checked.
         problems.append(f"launch: {len({k for k in keys if keys.count(k) > 1})} configuration key(s) set more than once")
-    odd = [kv for kv in settings if len(kv) != 2 or not (
+    odd = [kv for kv in args.config if len(kv) != 2 or not (
         (kv[0].startswith("features.") and kv[1] == "false") or CODEX_SETTINGS.get(kv[0]) == kv[1])]  # fmt: skip
     if odd:
         problems.append(f"launch: {len(odd)} setting(s) beyond a feature switched off and the five the audit names")
@@ -361,10 +376,30 @@ def prior_flag(prior_context: str) -> bool:
     return not _NONE.match(prior_context or "")
 
 
-def prior_key(prior_context: str) -> str:
-    """The key a reading decision is filed under: the text's SHA-256, so equal texts share a decision
-    and the reader never sees which context or arm a text came from."""
-    return hashlib.sha256((prior_context or "").strip().encode()).hexdigest()
+# The two rubrics a `prior_context` text is read under: a study context's and a dry run's.
+RUBRICS = ("study", "dryrun")
+
+
+def prior_key(prior_context: str, rubric: str) -> str:
+    """The key a reading decision is filed under: the rubric, then the SHA-256 of the rubric and the
+    text. Equal texts under one rubric share a decision, a decision never crosses rubrics, and the
+    reader never sees which context, arm or model a text came from. A key filed before keys named their
+    rubric is the bare SHA-256 of the text. JSON escapes the text, so one that holds a lone surrogate
+    gets a key too."""
+    if rubric not in RUBRICS:
+        raise ValueError(f"unknown rubric {rubric!r}")
+    body = json.dumps([rubric, (prior_context or "").strip()])
+    return f"{rubric}-{hashlib.sha256(body.encode()).hexdigest()}"
+
+
+def readable(text: str) -> bool:
+    """Whether `text` encodes as UTF-8. A JSON answer can escape a lone surrogate, which no file or
+    terminal can hold."""
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def has_canary(text: str, word: str) -> bool:

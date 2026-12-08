@@ -652,15 +652,15 @@ def test_a_prior_context_waits_for_the_reading_and_a_decision_stands(registered_
     store.write_meta({"context": GRID["context"], "attempts": [{"attempt": 1, "job_id": "MOCK", **rec}]})
     flagged = collect.flagged()
     assert list(flagged) == [rec["prior_key"]] and flagged[rec["prior_key"]]["text"] == text
-    reader = "MOCK-model, Subfleet job MOCK-1, attested"
-    # The reason and the reader go to a public file: no quote from the text, no path, no missing reader.
+    reader = f"{design.MODEL['opus']}, Subfleet job 20261207-120000-MOCK-1"
+    # The public file takes a fixed reason code and the reader: no free text, no path, no missing reader.
     assert collect.decide(rec["prior_key"][:10], "clean", "it says: I remember a news story about the pause", reader) == 1
-    assert collect.decide(rec["prior_key"][:10], "clean", "  ", reader) == 1
-    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge") == 1
-    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge", "a reader at /Users/MOCK-lane") == 1
+    assert collect.decide(rec["prior_key"][:10], "clean", "  ", reader, code="unrelated") == 1
+    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge", code="unrelated") == 1
+    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge", "a reader at /Users/MOCK-lane", code="unrelated") == 1
     assert collect.prior_decisions() == {}
-    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge", reader) == 0
-    assert collect.decide(rec["prior_key"][:10], "contaminated", "MOCK: changed mind", reader) == 1
+    assert collect.decide(rec["prior_key"][:10], "clean", "MOCK: general knowledge", reader, code="unrelated") == 0
+    assert collect.decide(rec["prior_key"][:10], "contaminated", "MOCK: changed mind", reader, code="topic") == 1
     with collect.PRIOR_REVIEW.open() as fh:
         public = list(csv.DictReader(fh))
     assert [r["decision"] for r in public] == ["clean"] and "text" not in public[0]
