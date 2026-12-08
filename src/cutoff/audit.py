@@ -39,7 +39,8 @@ prompt as sent) and checks, by family:
   context. A launch or finalization record, attestation or outcome that is not a JSON object fails the
   context with a fixed problem. So does any line of the stream that is not blank and does not read as
   exactly one JSON object (`_read`): text beside an event, two events on one line, JSON of another kind,
-  or JSON the parser cannot read (nested too deep, or a number too long). No record that parses as JSON
+  an object that names a key twice at any depth, or JSON the parser cannot read (nested too deep, or a
+  number too long). No record that parses as JSON
   makes the audit raise: a field of the wrong type reads as empty or fails the check that reads it.
 
 Each problem the audit reports goes to the public tables, so a problem gives a count or a fixed text
@@ -102,15 +103,29 @@ CODEX_FLAGS = (
 _NONE = re.compile(r"^\W*(?:none|nothing|n/?a)\W*$", re.I)
 
 
-_DECODER = json.JSONDecoder()
+class _Repeated(ValueError):
+    """An object in a stream line names a key twice."""
+
+
+def _once(items: list[tuple[str, object]]) -> dict:
+    """An object from its members, refusing a key named twice: a parser keeps only the last of two members
+    with one name, so a second `item` or `message` could hide a tool call in the first."""
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise _Repeated
+    return obj
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_once)
 
 
 def _read(stream: str) -> tuple[list[dict], int]:
     """The JSON objects in an event stream, one per line, and how many lines are neither blank nor exactly
     one JSON object. A line is the text between two line feeds: a JSON string may hold U+2028 or U+0085
     raw, which `str.splitlines` would split on. Only the spaces and tabs around a line and one carriage
-    return at its end are dropped, so text beside an event, two events on one line, JSON of another kind
-    and JSON the parser cannot read (nested too deep, or a number too long) each count as such a line."""
+    return at its end are dropped, so text beside an event, two events on one line, JSON of another kind,
+    an object that names a key twice at any depth, and JSON the parser cannot read (nested too deep, or a
+    number too long) each count as such a line."""
     out, odd = [], 0
     for raw in stream.split("\n"):
         line = (raw[:-1] if raw.endswith("\r") else raw).strip(" \t")

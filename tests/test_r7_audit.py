@@ -92,6 +92,37 @@ def test_every_such_line_counts_under_one_problem(kind, record):
     assert problems(kind, rec, text) == [NOT_ONE.format(n=5)]
 
 
+@pytest.mark.parametrize("kind, record", BOTH)
+def test_a_line_that_names_a_key_twice_fails_the_context(kind, record):
+    """A parser keeps the last of two members with one name, so a second member could hide a tool call. Measured on
+    the lane streams of 8 December: of 575,562 Codex lines, only 3,160 web_search item lines repeat a key (`id`, with
+    two different values), and a web search fails a context anyway; none of 2,480,874 Claude lines repeats one."""
+    call = tool_call(kind)
+    key = "message" if kind == "claude" else "item"
+    harmless = {"model": audit.CLAUDE_MODEL, "content": []} if kind == "claude" else {"type": "reasoning", "text": "MOCK"}
+    top = json.dumps(call)[:-1] + f', "{key}": ' + json.dumps(harmless) + "}"
+    assert json.loads(top)[key] == harmless  # read naively, the call is gone
+    tool, other = ("tool_use", "text") if kind == "claude" else ("command_execution", "reasoning")
+    inner = json.dumps(call).replace(f'"type": "{tool}"', f'"type": "{tool}", "type": "{other}"', 1)
+    assert json.loads(inner) != call and tool not in json.dumps(json.loads(inner))  # read naively, the call is gone
+    rec = record()
+    assert problems(kind, rec, with_line(rec, json.dumps(call))) != []
+    for line in (top, inner, '{"type": "MOCK", "a": {"b": {"c": 1, "c": 2}}}'):
+        assert problems(kind, rec, with_line(rec, line)) == [NOT_ONE.format(n=1)], line
+    for line in (top, inner):
+        assert audit.events(with_line(rec, line)) == rec["events"]  # the line adds no event, neither half of it
+
+
+def test_a_web_search_item_that_names_its_id_twice_fails_under_the_line_rule():
+    """The only real lines that name a key twice: Codex web_search items with two `id` members. Such a context still
+    fails, now under the line rule: the audit reads no event from the line, so `tool_calls` does not count it."""
+    rec = codex_record()
+    for kind in ("item.started", "item.completed"):
+        line = '{"type": "%s", "item": {"id": "MOCK-1", "id": "MOCK-2", "type": "web_search", "query": "MOCK"}}' % kind
+        assert problems("codex", rec, with_line(rec, line)) == [NOT_ONE.format(n=1)]
+        assert audit.codex(with_line(rec, line), rec["launch"], rec["fin"], SANDBOX)["tool_calls"] == 0
+
+
 def test_a_line_separator_inside_a_string_is_part_of_its_line():
     rec = codex_record()
     rec["events"][2]["item"]["text"] = "MOCK\u2028\u2029\u0085\r MOCK"
@@ -109,8 +140,13 @@ def one_object(line: str) -> bool:
     text = strip_line(line)
     if not (text.startswith("{") and text.endswith("}")):
         return False
+    def once(items):
+        if len({k for k, _ in items}) != len(items):
+            raise ValueError("a key named twice")
+        return dict(items)
+
     try:
-        return isinstance(json.loads(text), dict)
+        return isinstance(json.loads(text, object_pairs_hook=once), dict)
     except (ValueError, RecursionError):
         return False
 
