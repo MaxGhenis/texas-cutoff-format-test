@@ -785,14 +785,14 @@ def test_a_restore_that_stops_partway_leaves_the_attempt_to_collect_later(monkey
     for _ in range(2):
         assert not collect.collect_attempt(GRID, meta, meta["attempts"][0])
         assert meta["attempts"][0]["state"] == "submitted"  # nothing consumed: the next collection tries again
-    assert restores == [job_id, job_id]
+    assert restores == [job_id]  # no restore over the folder a stopped one left
     shutil.rmtree(paths.JOBS / job_id)  # a person clears the folder the stopped restore left
     assert collect.collect_attempt(GRID, meta, meta["attempts"][0])
     assert meta["attempts"][0]["state"] == "passed", meta["attempts"][0]["problems"]
-    assert collect.show(job_id) is not None and len(restores) == 3  # restored once: no restore after it finished
+    assert collect.show(job_id) is not None and len(restores) == 2  # restored once: no restore after it finished
     # A job whose files are all back, as a person's own restore leaves them, reads without another restore.
     shutil.copytree(kept, paths.JOBS / "20261114-123739-tcf-MOCK-a2" / "a1")
-    assert collect.show("20261114-123739-tcf-MOCK-a2")["attempts"][0]["state"] == "succeeded" and len(restores) == 3
+    assert collect.show("20261114-123739-tcf-MOCK-a2")["attempts"][0]["state"] == "succeeded" and len(restores) == 2
 
 
 def test_a_context_launched_otherwise_holds_its_model_until_a_new_dry_run_passes(ready, monkeypatch, capsys):

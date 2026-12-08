@@ -153,7 +153,7 @@ def test_a_restore_that_stops_after_making_the_folder_holds_until_a_restore_fini
     assert capsys.readouterr().out.count(f"holding {JOB}") == 3
     shutil.rmtree(paths.JOBS / JOB)  # a person clears the folder the stopped restore left
     assert tick(meta) == [True] and meta["attempts"][0]["state"] == "passed", meta["attempts"][0].get("problems")
-    assert calls == [JOB] * 4 and verified() and writes.outside() == []
+    assert calls == [JOB] * 2 and verified() and writes.outside() == []  # no restore over the folder a stopped one left
 
 
 @pytest.mark.parametrize("missing", JUDGED)
@@ -241,7 +241,7 @@ def test_an_earlier_restores_marker_never_vouches_for_a_later_one(monkeypatch, r
     shutil.rmtree(paths.JOBS / JOB)  # retention archives the job again
     meta = new_meta(registered_prompt)
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
-    assert calls == [JOB] * 3 and not verified()
+    assert calls == [JOB] * 2 and not verified()
 
 
 def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch, registered_prompt):
@@ -256,7 +256,7 @@ def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
     shutil.rmtree(paths.JOBS / JOB)
     assert tick(meta) == [True] and meta["attempts"][0]["state"] == "lost"
-    assert calls == [JOB] * 3
+    assert calls == [JOB] * 2
 
 
 @pytest.mark.parametrize("lane_state, state", [("failed", "lost"), ("succeeded", "passed")])
@@ -333,7 +333,7 @@ def test_a_restore_the_timeout_ends_while_it_copies_a_file_holds(monkeypatch, re
     meta = new_meta(registered_prompt)
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
     shutil.rmtree(paths.JOBS / JOB)
-    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "passed" and calls == [JOB] * 3
+    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "passed" and calls == [JOB] * 2
 
 
 def test_a_restore_that_stops_between_two_lanes_holds_and_then_counts_both(monkeypatch, registered_prompt):
@@ -378,7 +378,7 @@ def test_a_tick_that_dies_during_a_restore_leaves_nothing_that_counts(monkeypatc
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
     assert capsys.readouterr().out.count(f"holding {JOB}") == 2
     shutil.rmtree(paths.JOBS / JOB)
-    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "passed" and calls == [JOB] * 4
+    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "passed" and calls == [JOB] * 3
 
 
 def stop_with_a_cut_prompt(monkeypatch, registered_prompt):
@@ -407,7 +407,7 @@ def test_after_a_stopped_restore_a_complete_restore_by_hand_counts(monkeypatch, 
 def test_the_folder_a_stopped_restore_left_never_counts_even_once_its_files_look_whole(monkeypatch, registered_prompt):
     kept, calls, meta = stop_with_a_cut_prompt(monkeypatch, registered_prompt)
     copy_lane(kept, paths.JOBS / JOB / "a1")  # written over in place: the same folder, every file now whole
-    assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted" and calls == [JOB] * 3
+    assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted" and calls == [JOB]
 
 
 @pytest.mark.parametrize(
@@ -473,7 +473,7 @@ def test_the_marker_records_each_verified_file_and_a_later_check_reads_them_agai
         "a1/launch.json": digest("launch.json"), **{f"a2/{name}": digest(name) for name in JUDGED}}
     assert collect.show(JOB) == rows and calls == [JOB]  # every file still hashes as verified: no second restore
     (paths.JOBS / JOB / "a1" / "launch.json").unlink()  # the lane that gave no answer loses its launch record
-    assert collect.show(JOB) is None and calls == [JOB] * 2
+    assert collect.show(JOB) is None and calls == [JOB]  # no restore over the verified folder: a person clears it
 
 
 def test_a_show_that_times_out_leaves_the_attempt_and_the_tick_goes_on(monkeypatch, registered_prompt):
@@ -865,8 +865,9 @@ def test_a_record_with_an_inner_part_of_the_wrong_type_never_stops_the_tick(monk
         assert len(list(csv.DictReader(f))) == 2
 
 
-@pytest.mark.parametrize("stdout", ["[1, 2]", '"MOCK"', "7", "not json", "[" * DEEP + "]" * DEEP])
-def test_a_show_record_that_is_no_json_object_reads_as_none(monkeypatch, stdout):
+@pytest.mark.parametrize("stdout", ["not json", "[" * DEEP + "]" * DEEP])
+def test_a_show_record_that_does_not_read_as_json_reads_as_none(monkeypatch, stdout):
+    """JSON of another type comes back as it reads, and fails its attempt (tests/test_r7_collect.py)."""
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=stdout, stderr=""))
     assert collect.show(JOB) is None
 

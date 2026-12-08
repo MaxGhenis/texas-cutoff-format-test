@@ -14,7 +14,9 @@ distinct text with its key and nothing else, under its rubric's heading. The rea
 rubric (`audit.prior_key`), so a decision never crosses from a dry run's text to a study context's. A
 decision, once filed, stands: `decide` refuses to change it, and files under the store's lock. The
 public file holds each key, decision, reason code (`REASON_CODES`) and reader; the texts, which can
-quote the evidence, and the reader's own words go to PRIVATE/review/prior_context_texts.csv.
+quote the evidence, and the reader's own words go to PRIVATE/review/prior_context_texts.csv. The reading
+sheet starts a line of a text only at a line feed, and shows every other control character but the tab, and
+U+2028 and U+2029, written out (`_text_lines`).
 
 `outputs/answers.csv` holds every passed context's numbers, one row per question and cell, and
 `outputs/attempts.csv` every attempt's state. Both are rebuilt in full from the private store, so
@@ -22,13 +24,24 @@ they never depend on the order of collection. Of what Subfleet supplies, they ta
 Subfleet's form (`JOB_ID`) and a finish time (`TIMESTAMP`).
 
 A record from Subfleet of the wrong shape fails its attempt with a fixed problem, so one record never
-stops a tick: a show, job or lane row of the wrong JSON type (`MALFORMED`), a launch or finalization
-record that does not read as a JSON object (`RECORD_PROBLEM`), a stream that is not UTF-8 (`NOT_UTF8`),
-or a record whose inner shape the audit cannot read (`AUDIT_PROBLEM`). No path is built from a lane's
-id unless it names a lane of its own job (`lane_folder`).
+stops a tick: a show record that reads as JSON but not as an object, or a job or lane row of the wrong
+JSON type (`MALFORMED`), a launch or finalization record that does not read as a JSON object
+(`RECORD_PROBLEM`), a stream that is not UTF-8 (`NOT_UTF8`), or a record whose inner shape the audit
+cannot read (`AUDIT_PROBLEM`). No path is built from a lane's id unless it names a lane of its own job
+(`lane_folder`). An attempt with no record to judge stays submitted, and each tick prints one fixed line
+for it, `holding <job id>: ...`, that quotes nothing from Subfleet (`show`): when `runs show` prints
+something that does not read as JSON, cannot start, cannot take the id or times out (`HOLD_UNREAD`), and
+when Subfleet neither shows the job nor keeps rows for it in its archive (`HOLD_UNKNOWN`).
 
 A job that Subfleet's retention archived counts as restored only when every file collect reads from it
-is back and whole (`restored`); the restore's exit code proves nothing.
+is back and whole, and every lane folder its rows name is back (`restored`); the restore's exit code proves
+nothing. A lane row gives only the lane's state, so the rows cannot tell a lane that launched and gave no
+answer from one that never launched; only the lane's folder can show a launch record. Once this package's
+marker (`_mark`) says its restore stopped or verified the files and anything stands at the job's path
+under Subfleet's jobs, collect never restores the job again: a verified job counts only while its files
+are the ones the marker lists, each with the SHA-256 it records, and otherwise the attempt holds until a
+person clears the folder (`HOLD_CHANGED`, `HOLD_STOPPED`). A marker that cannot be read or written holds
+the job too (`HOLD_MARKER`), so a marker never stops a tick.
 """
 
 from __future__ import annotations
@@ -105,9 +118,25 @@ NOT_UTF8 = "records: the event stream is not valid UTF-8"
 AUDIT_PROBLEM = "records: the audit could not read the attempt's records"
 # The launch shape of a lane whose launch record is there but yields no shape: one no dry run tried (`lane_launches`).
 UNREADABLE = "unreadable"
+# What `show` gives for a record that reads as JSON `null`: not None, which means no record, and not an object.
+NULL_RECORD = ("null",)
+# The fixed lines a tick prints for each job it holds, one a tick. Each names the job by its id in Subfleet's form,
+# or by `UNNAMED` (`_named`), and quotes nothing Subfleet printed.
+UNNAMED = "a job whose id is not in Subfleet's form"
+HOLD_UNREAD = "holding {}: Subfleet's record of the job could not be read; its attempt waits for the next tick"
+HOLD_UNKNOWN = ("holding {}: Subfleet does not show the job, and its archive holds no rows for it that collect can read; "
+                "its attempt waits until Subfleet shows the job")  # fmt: skip
+HOLD_STOPPED = ("holding {}: its files are not back whole from Subfleet's archive (a restore stopped, or left a file or "
+                "lane folder missing or cut short); its attempt waits until a restore finishes (clear the job's folder "
+                "under Subfleet's jobs)")  # fmt: skip
+HOLD_CHANGED = ("holding {}: its files differ from those a restore verified; its attempt waits until a restore "
+                "finishes (clear the job's folder under Subfleet's jobs)")  # fmt: skip
+HOLD_MARKER = ("holding {}: the private store's restore marker for the job cannot be read or written; its attempt "
+               "waits until a person repairs the private store's restored/ folder")  # fmt: skip
 # What `cutoff flags` sets before each line of a text, so no text can pass for a heading or a key line.
 TEXT_PREFIX = "    > "
-_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f]")
+# Every control character but the tab, and the two Unicode separators: each could start a line or move the cursor.
+_CONTROL = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
 def timestamp(value) -> str | None:
@@ -160,33 +189,51 @@ def _shape(launch: dict) -> str | None:
         return None
 
 
-def show(job_id: str) -> dict | None:
+def _named(job_id) -> str:
+    """How a holding line names a job: by its id in Subfleet's form (`JOB_ID`), or by fixed words, so a line never
+    prints a control character, a lone surrogate or other text from an id Subfleet gave."""
+    return job_id if isinstance(job_id, str) and JOB_ID.fullmatch(job_id) else UNNAMED
+
+
+def show(job_id: str):
     """A job's record as `subfleet runs show` gives it, or, once Subfleet's retention has archived the
-    finished job, as `archived` reads it back."""
+    finished job, as `archived` reads it back. Output that reads as JSON of another type comes back as it
+    reads (JSON `null` as `NULL_RECORD`), so the caller fails the attempt (`MALFORMED`, `dryrun.JOB_RECORD`).
+    None means no record to judge, and comes with one fixed line, `holding <job id>: ...`, that quotes nothing
+    from Subfleet: output that does not read as JSON, a command that cannot start or times out, or an id that
+    the command cannot take (`HOLD_UNREAD`), or a job Subfleet has no record of (`archived`)."""
     if not isinstance(job_id, str):
+        print(HOLD_UNREAD.format(UNNAMED))
         return None
     try:
         proc = subprocess.run(["subfleet", "runs", "show", job_id, "--json"], capture_output=True, text=True, timeout=60)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, OSError, ValueError):  # ValueError covers a NUL and UnicodeError a surrogate
+        print(HOLD_UNREAD.format(_named(job_id)))
         return None
     if proc.returncode != 0:
         return archived(job_id)
     try:
         info = json.loads(proc.stdout)
     except (ValueError, RecursionError):
+        print(HOLD_UNREAD.format(_named(job_id)))
         return None
-    return info if isinstance(info, dict) else None
+    return NULL_RECORD if info is None else info
 
 
 def archived(job_id: str) -> dict | None:
     """A finished job that Subfleet's retention moved to its archive, which `subfleet runs show` no
     longer knows: put its files back with `subfleet retention restore`, then read the job and attempt
-    rows the archive keeps, in the shape `runs show` gives. None when there is no such archive or the
-    files are not back whole (`restored`), so the attempt stays submitted and the next collection
-    tries again. A row of another JSON type stays among the rows, so `collect_attempt` fails its attempt
-    as it does for one `runs show` gives. A marker in PRIVATE/restored/ records where this package's own
-    restore of the job stands (`_mark`)."""
+    rows the archive keeps, in the shape `runs show` gives. None, with one fixed holding line, when there is
+    no such archive or no rows in it that read (`HOLD_UNKNOWN`), or the files are not back whole (`restored`),
+    so the attempt stays submitted and the next collection tries again. A row of another JSON type stays
+    among the rows, so `collect_attempt` fails its attempt as it does for one `runs show` gives.
+
+    A marker in PRIVATE/restored/ records where this package's own restore of the job stands (`_mark`). Once
+    it says `verified` or `stopped` and anything stands at the job's path under Subfleet's jobs, no restore
+    runs again: Subfleet never restores over a folder, so a person clears it first (`HOLD_CHANGED`,
+    `HOLD_STOPPED`). A marker that cannot be read or written holds the job (`HOLD_MARKER`)."""
     if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        print(HOLD_UNKNOWN.format(_named(job_id)))
         return None
     rows_path = paths.JOBS.parent / "archive" / job_id / "rows.json"
     try:
@@ -194,41 +241,61 @@ def archived(job_id: str) -> dict | None:
         jobs = [r for r in rows["jobs"] if not isinstance(r, dict) or r.get("job_id") == job_id]
         attempts = [a for a in rows["attempts"] if not isinstance(a, dict) or a.get("job_id") == job_id]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        print(HOLD_UNKNOWN.format(job_id))
         return None
-    if not restored(job_id, attempts):
-        folder = paths.JOBS / job_id
-        _mark(job_id, state="restoring")  # nothing an earlier restore verified or left stands for this one
-        try:
-            proc = subprocess.run(["subfleet", "retention", "restore", job_id], capture_output=True, text=True, timeout=120)
-        except subprocess.TimeoutExpired:
-            proc = None
-        # The exit code alone proves nothing: every file collect reads must be back and whole.
-        files = _whole(job_id, attempts) if proc is not None and proc.returncode == 0 and folder.is_dir() else None
-        if files is None:
-            # Subfleet's restore copies file by file and never writes over a folder, so the folder a restore
-            # leaves when it stops, or when it exits 0 with a file missing or cut short, waits for a person.
-            _mark(job_id, state="stopped", folder=_identity(folder))
-            print(f"holding {job_id}: its files are not back whole from Subfleet's archive (a restore stopped, or left "
-                  "a file missing or cut short); its attempt waits until a restore finishes (clear the job's folder "
-                  "under Subfleet's jobs)")  # fmt: skip
-            return None
-        _mark(job_id, state="verified", files=files)
+    if restored(job_id, attempts):
+        return {"job": jobs[0] if jobs else {}, "attempts": attempts}
+    folder = paths.JOBS / job_id
+    mark = _marked(job_id)
+    if mark is None:
+        print(HOLD_MARKER.format(job_id))
+        return None
+    if mark.get("state") in ("verified", "stopped") and os.path.lexists(folder):
+        print((HOLD_CHANGED if mark["state"] == "verified" else HOLD_STOPPED).format(job_id))
+        return None
+    if not _mark(job_id, state="restoring"):  # nothing an earlier restore verified or left stands for this one
+        print(HOLD_MARKER.format(job_id))
+        return None
+    try:
+        proc = subprocess.run(["subfleet", "retention", "restore", job_id], capture_output=True, text=True, timeout=120)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        proc = None
+    # The exit code alone proves nothing: every file collect reads must be back and whole.
+    files = _whole(job_id, attempts) if proc is not None and proc.returncode == 0 and folder.is_dir() else None
+    if files is None:
+        # Subfleet's restore copies file by file and never writes over a folder, so the folder a restore
+        # leaves when it stops, or when it exits 0 with a file or lane folder missing or cut short, waits for a person.
+        print((HOLD_STOPPED if _mark(job_id, state="stopped", folder=_identity(folder)) else HOLD_MARKER).format(job_id))
+        return None
+    if not _mark(job_id, state="verified", files=files):
+        print(HOLD_MARKER.format(job_id))
+        return None
     return {"job": jobs[0] if jobs else {}, "attempts": attempts}
 
 
-def _mark(job_id: str, **record) -> None:
+def _mark(job_id: str, **record) -> bool:
     """Record where this package's own restore of an archived job stands, in PRIVATE/restored/<job id>:
     `restoring` from the moment it starts, then `stopped` with the folder it left (`_identity`) or
-    `verified` with the SHA-256 of each file it found whole (`_whole`)."""
-    store.write_atomic(paths.PRIVATE / "restored" / job_id, json.dumps({**record, "at": store.now()}) + "\n")
+    `verified` with the SHA-256 of each file it found whole (`_whole`). False when the marker cannot be
+    written (a folder in its place, no permission), and `archived` then holds the job."""
+    try:
+        store.write_atomic(paths.PRIVATE / "restored" / job_id, json.dumps({**record, "at": store.now()}) + "\n")
+    except OSError:
+        return False
+    return True
 
 
-def _marked(job_id: str) -> dict:
-    """What `_mark` last recorded for the job; empty when it recorded nothing that reads, as with a marker an
-    earlier version wrote (a bare time), which names no file."""
+def _marked(job_id: str) -> dict | None:
+    """What `_mark` last recorded for the job; empty when it recorded nothing or nothing that reads, as with a
+    marker an earlier version wrote (a bare time), which names no file. None when the marker is there but
+    cannot be read (a folder in its place, no permission), which holds the job."""
     try:
         mark = json.loads((paths.PRIVATE / "restored" / job_id).read_text())
-    except (OSError, ValueError, RecursionError):
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    except (ValueError, RecursionError):
         return {}
     return mark if isinstance(mark, dict) else {}
 
@@ -244,15 +311,20 @@ def _identity(folder: Path) -> list[int] | None:
 
 def _whole(job_id: str, attempts: list) -> dict[str, str] | None:
     """The SHA-256 of each file collect reads from an archived job, by its path in the job's folder, when every one
-    is there and whole; None when any is missing or cut short. For each lane that answered: its launch and
-    finalization records (each a JSON object), its prompt as sent (not empty) and its event stream
-    (`_whole_stream`). For each other lane that launched, as its launch record shows: that record. A row that
-    names no lane of this job (`lane_folder`) builds no path; `collect_attempt` deals with it."""
+    is there and whole; None when any is missing or cut short. Every lane folder the rows name must be back: a
+    lane row gives only the lane's state, and a lane that did not answer may have failed before it launched or
+    after, so the rows cannot tell a lane that launched from one that never did, and only its folder can show
+    its launch record. For each lane that answered: its launch and finalization records (each a JSON object),
+    its prompt as sent (not empty) and its event stream (`_whole_stream`). For each other lane that launched, as
+    its launch record shows: that record. A row that names no lane of this job (`lane_folder`) builds no path;
+    `collect_attempt` deals with it."""
     files: dict[str, str] = {}
     for lane in attempts:
         folder = lane_folder(job_id, lane.get("attempt_id")) if isinstance(lane, dict) else None
         if folder is None:
             continue
+        if not folder.is_dir():
+            return None  # a lane the rows name whose folder is not back
         if lane.get("state") == "succeeded":
             read = [folder / "launch.json", folder / "finalization.json", folder / "prompt.sent.md", _stream(folder)]
         elif os.path.lexists(folder / "launch.json"):
@@ -282,15 +354,19 @@ def restored(job_id: str, attempts: list) -> bool:
     - `restoring`: a restore began and no end is on record (the tick died meanwhile), so nothing there counts;
     - `stopped`: nothing in the folder that restore left counts, since a prompt cut short, or a lane's folder
       never copied, reads like a whole job; another folder in its place is judged by its files;
-    - `verified`: every file that restore found whole must still hash as it did then.
+    - `verified`: the files collect reads must be the ones that restore found whole, each with the SHA-256 it
+      had then, no file missing and none added.
 
-    A person clears the folder Subfleet's jobs hold for a job held this way, and the next restore starts clean."""
+    A marker that cannot be read holds the job too. A person clears the folder Subfleet's jobs hold for a job
+    held this way, and the next restore starts clean."""
     if not (isinstance(job_id, str) and _FOLDER_NAME.fullmatch(job_id)):
         return False
     folder = paths.JOBS / job_id
     if not folder.is_dir():
         return False
     mark = _marked(job_id)
+    if mark is None:
+        return False
     state = mark.get("state")
     if state == "restoring" or (state == "stopped" and mark.get("folder") == _identity(folder)):
         return False
@@ -298,8 +374,7 @@ def restored(job_id: str, attempts: list) -> bool:
     if files is None:
         return False
     if state == "verified":
-        kept = mark.get("files")
-        return isinstance(kept, dict) and all(files.get(path) == digest for path, digest in kept.items())
+        return files == mark.get("files")
     return True
 
 
@@ -461,13 +536,14 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
     """Bring one submitted attempt up to date. Returns whether its state changed. A record from Subfleet
     of the wrong JSON type (the job id, the show record, its job row, the list of lane rows or a row in
     it), or an answering lane whose row names no lane of this job, fails the attempt (`MALFORMED`)
-    instead of stopping the tick."""
+    instead of stopping the tick. An attempt with no record to judge stays submitted, and `show` prints
+    why, one fixed line a tick."""
     job_id = att.get("job_id")
     if not isinstance(job_id, str):
         return _malformed(att)  # an id that is not text names no job to ask Subfleet about
     info = show(job_id)
     if info is None:
-        return False
+        return False  # `show` printed the holding line
     job = info.get("job") if isinstance(info, dict) else None
     job = {} if job is None and isinstance(info, dict) else job
     if not isinstance(job, dict) or not isinstance(job.get("state"), (str, type(None))):
@@ -618,10 +694,20 @@ def short_key(key: str) -> str:
     return key[: key.find("-") + 13]
 
 
+def _escape(char: str) -> str:
+    return f"\\x{ord(char):02x}" if ord(char) < 0x100 else f"\\u{ord(char):04x}"
+
+
 def _text_lines(text: str) -> list[str]:
-    """A text as the reading sheet shows it: each of its lines after `TEXT_PREFIX`, with any other control
-    character written out as `\\xNN`, so nothing in a text starts a line of its own or moves the cursor."""
-    return [TEXT_PREFIX + _CONTROL.sub(lambda m: f"\\x{ord(m[0]):02x}", part) for part in text.splitlines() or [""]]
+    """A text as the reading sheet shows it: each of its lines after `TEXT_PREFIX`. A line ends only at a line
+    feed, which drops one carriage return right before it; a final line feed starts no empty line. Every other
+    control character but the tab, a lone carriage return, VT, FF, FS to US and NEL among them, shows as `\\xNN`,
+    and U+2028 and U+2029 as `\\uNNNN`, so nothing in a text starts a line of its own or moves the cursor."""
+    parts = text.split("\n")
+    parts = [p[:-1] if p.endswith("\r") else p for p in parts[:-1]] + parts[-1:]
+    if len(parts) > 1 and parts[-1] == "":
+        parts.pop()
+    return [TEXT_PREFIX + _CONTROL.sub(lambda m: _escape(m[0]), part) for part in parts]
 
 
 def reading_sheet() -> str:

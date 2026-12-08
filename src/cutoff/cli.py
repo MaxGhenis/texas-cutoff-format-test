@@ -123,9 +123,10 @@ def main(argv=None) -> int:
         print(collect.reading_sheet())
         return 0
     if a.cmd == "replicates":
-        from . import analysis
+        from . import analysis, store
 
-        return analysis.write_replicates()
+        with store.lock():  # as in a tick, so the rule's record is written once
+            return analysis.write_replicates()
     if a.cmd == "analyze":
         from . import analysis
 
