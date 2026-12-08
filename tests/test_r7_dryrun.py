@@ -339,6 +339,9 @@ def test_a_failed_last_try_holds_over_an_older_pass_of_its_launch(monkeypatch):
     assert _hold(monkeypatch, atts) == "held"  # the earlier launch holds
     assert _hold(monkeypatch, [*atts, {"state": "failed", "signature": sig, "again": True}]) == "held"
     assert _hold(monkeypatch, [*atts, {"state": "lost", "signature": sig, "again": True}]) == "passed"
+    failed = {"state": "failed", "signature": sig, "again": True}  # a person sends a second last try after the first failed
+    assert _hold(monkeypatch, [*atts, failed, {"state": "lost", "signature": sig, "again": True}]) == "passed"
+    assert _hold(monkeypatch, [*atts[1:], failed, {"state": "lost", "signature": sig, "again": True}]) == "due"
 
 
 def test_a_dry_run_still_out_when_again_went_counts_when_its_result_comes(monkeypatch):

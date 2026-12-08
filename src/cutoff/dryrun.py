@@ -44,8 +44,10 @@ passed dry run left behind, the model stops until a person reads them and sends 
 or of the dry-run prompt never ends that hold (`held_over`), and a return to an earlier launch never
 brings back a hold that a later `--again` ended. The dry run a person sends that way restarts the counts
 for every launch and is that hold's last try: while it is out the model waits, and when it fails the
-model stops again at once (`standing`, `_rule`). A dry run still out when the person sent it keeps
-counting when its result comes (`open`). The dry-run answer reads as a study answer does
+model stops again at once (`standing`, `_rule`). When it ends with no answer or is withdrawn, it stops
+nothing, and the launch stands as its other dry runs leave it: a passed one that still counts clears
+the model even if it came before the hold, since the window limits only the stop counts. A dry run
+still out when the person sent it keeps counting when its result comes (`open`). The dry-run answer reads as a study answer does
 (`response.extract_json`), by its own key: the last fenced block that holds "prior_context", with the
 trailing-comma repair a context's answer gets. A record of the wrong form fails its dry run with a fixed
 problem instead of stopping the tick. Only an earlier launch's dry run reads the prompt file Subfleet
