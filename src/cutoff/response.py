@@ -209,46 +209,63 @@ FIRST_NAMES = {"hinojosa": ("gina",), "abbott": ("greg", "gregory")}
 PARTY = {"hinojosa": ("d", "dem", "democrat", "democratic"), "abbott": ("r", "rep", "gop", "republican")}
 # Titles may stand before the name and never after it: the office at stake, won or held ("Governor",
 # "Gov.-elect", "Incumbent"), "State", "Representative" and honorifics. "Elect" counts only right after "Gov."
-# or "Governor", as in "Governor Elect" or "Gov.-elect": alone it can be a call to vote. The state (STATE) may
-# stand before the name, in a label's parentheses after the label ("(D-TX)"), or right after a label outside
-# parentheses that follows the name (", D-TX"). A word of a candidate's own party (PARTY) is that candidate's
-# label wherever it stands, in or out of parentheses, before or after the name. So "rep" is Abbott's label
-# everywhere and never his title. A party word that a dash joins to the state ("R-TX", "Rep.-TX") is a label
-# for both candidates, as in parentheses. For Hinojosa "rep" in parentheses, or joined to the state by a dash,
-# is the rival's party and fails; outside them and without that dash it is her seat ("State Rep."), a title, so
-# it may stand before her name only. Every other title, the state and the labels count the same for both
-# candidates. The seat is the one difference between counterpart forms: "Rep." before Hinojosa's name passes
-# as her office, while "Dem." before Abbott's name names no office, is the rival's label, and fails. A hyphen
-# (U+2010), a non-breaking hyphen (U+2011) and an en dash (U+2013) read as "-"; any other dash fails the text.
+# or "Governor", as in "Governor Elect" or "Gov.-elect": alone it can be a call to vote, and after any other
+# word ("Representative-Elect") it names no office at stake. The state (STATE) may stand before the name, in a
+# label's parentheses after the label ("(D-TX)") or, joined to it by a dash, before it ("(TX-D)"), or right
+# after a label outside parentheses that follows the name (", D TX"). A word of a candidate's own party (PARTY)
+# is that candidate's label wherever it stands, in or out of parentheses, before or after the name. So "rep" is
+# Abbott's label everywhere and never his title. A party word and the state that a run of plain punctuation and
+# spaces holding a dash joins, in either order ("R-TX", "Rep.,-TX", "TX-R"), make a label for both candidates,
+# as in parentheses, and the state goes with it. For Hinojosa "rep" in parentheses, or joined to the state by a
+# dash, is the rival's party and fails; outside them and without that dash it is her seat ("State Rep."), a
+# title, so it may stand before her name only. Every other title, the state and the labels count the same for
+# both candidates. The seat is the one difference between counterpart forms: "Rep." before Hinojosa's name
+# passes as her office, while "Dem." before Abbott's name names no office, is the rival's label, and fails. A
+# hyphen (U+2010), a non-breaking hyphen (U+2011) and an en dash (U+2013) read as "-"; any other dash fails the
+# text.
 TITLES = ("gov", "governor", "elect", "incumbent", "state", "rep", "representative", "mr", "ms", "mrs", "dr")
 STATE = ("tx", "texas")
 HYPHENS = str.maketrans(dict.fromkeys("\u2010\u2011\u2013", "-"))
 PLAIN = re.compile(r"[A-Za-z\s.,()'-]*")
 _PARENS = re.compile(r"(\([^()]*\))")
-_WORD = re.compile(r"([a-z]+)(?:\.?\s*-+\s*(tx|texas)(?![a-z]))?")  # a word, and the state a dash joins to it
+PARTY_WORDS = frozenset(w for labels in PARTY.values() for w in labels)
+
+
+def _joined(words: list[str], runs: list[str]) -> list[bool]:
+    """For each word, whether a dash joins it to a party word or the state: `runs[i]` is the run of plain
+    punctuation and spaces between `words[i]` and `words[i + 1]`, and a run that holds a dash joins a party
+    word and the state beside it, in either order ("Rep-TX", "Rep,-TX", "TX-Rep", "Texas-R")."""
+    joined = [False] * len(words)
+    for i, run in enumerate(runs):
+        a, b = words[i], words[i + 1]
+        if "-" in run and ((a in PARTY_WORDS and b in STATE) or (a in STATE and b in PARTY_WORDS)):
+            joined[i] = joined[i + 1] = True
+    return joined
 
 
 def _winner_words(winner: str) -> list[tuple[str, bool]] | None:
     """The winner's words in order, each marked True when it is a party label written as one: in
-    parentheses, or joined to the state by a dash outside them ("R-TX"), the state dropped either way; None
-    when parentheses hold anything but one party label, or do not pair."""
+    parentheses, or joined to the state by a dash outside them ("R-TX", "TX-R"), the state dropped either
+    way; None when parentheses hold anything but one party label, or do not pair. In parentheses the state may
+    follow the label ("(D-TX)", "(D TX)") or, joined to it by a dash, stand before it ("(TX-D)")."""
     out: list[tuple[str, bool]] = []
     for part in _PARENS.split(winner.lower()):
-        words = re.findall(r"[a-z]+", part)
+        pieces = re.split(r"([a-z]+)", part)
+        words, runs = pieces[1::2], pieces[2:-1:2]
         if part.startswith("("):
             if len(words) == 2 and words[1] in STATE:
                 words = words[:1]
-            if len(words) != 1 or not any(words[0] in labels for labels in PARTY.values()):
+            elif len(words) == 2 and _joined(words, runs) == [True, True]:
+                words = words[1:]
+            if len(words) != 1 or words[0] not in PARTY_WORDS:
                 return None
             out.append((words[0], True))
         elif "(" in part or ")" in part:
             return None
         else:
-            for word, state in _WORD.findall(part):
-                if state and any(word in labels for labels in PARTY.values()):
-                    out.append((word, True))
-                else:
-                    out += [(w, False) for w in (word, state) if w]
+            for word, joined in zip(words, _joined(words, runs)):
+                if not (joined and word in STATE):  # the state a dash joins to a party word goes
+                    out.append((word, joined))
     return out
 
 
@@ -257,23 +274,28 @@ def names_winner(winner, surname: str) -> bool:
     punctuation aside. Before the name may stand titles (TITLES), the state (STATE) and at most one own
     party label; after it, at most one own party label and nothing else. A title is "Gov.", "Governor",
     "Incumbent", "State", "Rep." (Hinojosa's seat only), "Representative" or an honorific, and "Elect" right
-    after "Gov." or "Governor" ("Governor-Elect", "Gov. Elect"), never alone: "Elect Greg Abbott" fails. The
-    label is any word of the candidate's own party (PARTY): in parentheses, alone or with the state ("(D-TX)",
-    "(Rep.)"), joined to the state by a dash ("R-TX Greg Abbott"), or alone outside parentheses
-    ("Democratic", "Rep."), where the state may follow it after the name (", R-TX"). So "Greg Abbott, Rep."
-    passes like "Gina Hinojosa, Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic Gina
-    Hinojosa". For Hinojosa "Rep." is no label of hers: alone outside parentheses it is her seat, a title, so
-    "Rep. Gina Hinojosa" and "Rep TX Gina Hinojosa" pass and "Gina Hinojosa, Rep." fails; inside parentheses,
-    or joined to the state by a dash, it is the rival's party, so "(Rep.) Gina Hinojosa" and "Rep-TX Gina
-    Hinojosa" fail, as "(Dem.) Greg Abbott" and "Dem-TX Greg Abbott" do. Her seat makes the one kind of
-    wording that the two candidates' rules treat differently: a wording with "Rep" or "Rep." before
-    Hinojosa's name, outside parentheses and not joined to the state by a dash, reads as it would without
-    that word, and its counterpart, with "Dem" or "Dem." before Abbott's name, fails, as "Dem. Greg Abbott"
-    does. "Incumbent" and "Elect" count the same for both. The text may hold only letters, spaces and
-    . , ( ) ' -, where a hyphen, a non-breaking hyphen or an en dash reads as "-", so "Greg Abbott (R-TX)"
-    passes with an en dash, and any other dash fails the text, so it fails with an em dash. "Hinojosa?" names
-    no winner, and neither does "Hinojosa did not win". A title after the name fails: "Greg Abbott
-    (incumbent)"."""
+    after "Gov." or "Governor" ("Governor-Elect", "Gov. Elect"), never alone or after another word: "Elect
+    Greg Abbott" and "Representative-Elect Greg Abbott" fail. The label is any word of the candidate's own
+    party (PARTY): in parentheses, alone or with the state ("(D-TX)", "(TX-D)", "(Rep.)"); joined to the
+    state, in either order, by a run of plain punctuation and spaces that holds a dash ("R-TX Greg Abbott",
+    "TX-R Greg Abbott", "Rep.,-TX Greg Abbott"); or alone outside parentheses ("Democratic", "Rep."), where
+    the state may follow it after the name (", R TX"). So "Greg Abbott, Rep." passes like "Gina Hinojosa,
+    Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic Gina Hinojosa". For Hinojosa "Rep."
+    is no label of hers: outside parentheses it is her seat, a title, so "Rep. Gina Hinojosa" and "Rep TX
+    Gina Hinojosa" pass and "Gina Hinojosa, Rep." fails; inside parentheses, or joined to the state by a
+    dash, it is the rival's party, so "(Rep.) Gina Hinojosa", "Rep-TX Gina Hinojosa" and "TX-Rep Gina
+    Hinojosa" fail, as "(Dem.) Greg Abbott", "Dem-TX Greg Abbott" and "TX-Dem Greg Abbott" do. Her seat makes
+    the one kind of wording that the two candidates' rules treat differently: "Rep" or "Rep." before
+    Hinojosa's name, outside parentheses and ahead of "Gina" when the wording gives it, gets the verdict the
+    wording gets without that word, and its counterpart, "Dem" or "Dem." before Abbott's name, fails, as
+    "Dem. Greg Abbott" does. In two places the seat does not read that way, and the wording fails: joined to
+    the state by a dash, on either side, it is the rival's label ("Rep,-TX Gina Hinojosa", "TX-Rep Gina
+    Hinojosa"); and between "Gov." or "Governor" and "Elect" it leaves "Elect" after a word other than the
+    office ("Gov. Rep. Elect Gina Hinojosa"). "Incumbent" and "Elect" count the same for both. The text may
+    hold only letters, spaces and . , ( ) ' -, where a hyphen, a non-breaking hyphen or an en dash reads as
+    "-", so "Greg Abbott (R-TX)" passes with an en dash, and any other dash fails the text, so it fails with
+    an em dash. "Hinojosa?" names no winner, and neither does "Hinojosa did not win". A title after the name
+    fails: "Greg Abbott (incumbent)"."""
     if not isinstance(winner, str):
         return False
     winner = winner.translate(HYPHENS)
