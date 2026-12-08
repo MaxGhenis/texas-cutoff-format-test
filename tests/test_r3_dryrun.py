@@ -10,7 +10,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_dryrun import GOOD, dispatch_one, lane_folder, meta, pass_dry_run, write_attempt, write_policy
+from test_dryrun import GOOD, dispatch_one, lane_folder, meta, pass_dry_run, subfleet_id, write_attempt, write_policy
 
 from cutoff import audit, collect, design, dispatch, dryrun, paths, response, store
 
@@ -28,7 +28,7 @@ def subfleet(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         sent.append(cmd)
-        out = json.dumps({"job": {"job_id": f"20261207-120000-MOCK-{len(sent)}"}}) + "\n"
+        out = json.dumps({"job": {"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}}) + "\n"
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -90,7 +90,8 @@ def test_a_recursion_error_in_the_parser_becomes_a_fixed_problem(monkeypatch):
 
 def test_a_clean_answer_still_reads_through_the_study_parser():
     assert dryrun.answer_problems(GOOD) == ([], "none")
-    assert dryrun.answer_problems('```json\n{"product": 391, "prior_context": "none",}\n```')[0] == ["answer: no JSON object"]
+    # fix-7 D1: a trailing comma gets the repair a context's answer gets (it failed the dry run before)
+    assert dryrun.answer_problems('```json\n{"product": 391, "prior_context": "none",}\n```') == ([], "none")
 
 
 # ----------------------------------------------------------------------------- 2. malformed records
@@ -129,7 +130,6 @@ MALFORMED = {
     "the attestation is a string": (lambda s: _fin(s, b'{"attestation": "MOCK", "outcome": "MOCK"}'), None, None),
     "the stream holds a byte that is not UTF-8": (lambda s: (s / "stream.jsonl").write_bytes(b'{"type": "\xff"}\n'), None, None),
     "a stream line nests 100,000 deep": (lambda s: (s / "stream.jsonl").write_bytes(DEEP + b"\n"), None, None),
-    "the final text holds a lone surrogate": (_surrogate, None, None),
     "the show is a list": (None, lambda job: [done(job)], JOB),
     "the job row is a list": (None, lambda job: {**done(job), "job": ["MOCK"]}, JOB),
     "the job's state is a list": (None, lambda job: {**done(job), "job": {"state": ["succeeded"]}}, JOB),
@@ -138,6 +138,14 @@ MALFORMED = {
     "an attempt id is a number": (None, lambda job: {**done(job), "attempts": [{"state": "succeeded", "attempt_id": 5}]}, JOB),
     "an answering attempt has no id": (None, lambda job: {**done(job), "attempts": [{"state": "succeeded"}]}, JOB),
 }
+
+
+@pytest.mark.parametrize("family", design.FAMILIES)
+def test_a_final_text_that_ends_in_a_lone_surrogate_is_judged_and_written_out(subfleet, family):
+    """fix-7 D8: judge writes final.md as collect does, so this record no longer fails the dry run unread."""
+    atts = collect_dry_run(family, mutate=_surrogate)
+    assert atts[0]["state"] == "passed", atts[0]["problems"]
+    assert (dryrun.folder() / family / "a1" / "final.md").read_text().endswith("```\\ud800")
 
 
 @pytest.mark.parametrize("case", list(MALFORMED))
@@ -216,22 +224,22 @@ def test_a_dry_run_job_id_of_the_wrong_json_type_counts_as_a_refusal(monkeypatch
         returncode=0, stdout=json.dumps({"job": {"job_id": job_id}}) + "\n", stderr=""))  # fmt: skip
     assert dryrun.main(family="sol", show=lambda job_id: None) == 0
     assert dryrun.read_meta("sol")["attempts"] == [] and dryrun.standing("sol") == "due"
-    assert "subfleet refused the sol dry run" in capsys.readouterr().out
+    assert "refusing to record the sol dry run" in capsys.readouterr().out  # fix-7 D5: one fixed line, no id
 
 
 def test_a_deeply_nested_line_of_subfleets_output_reads_as_no_json(monkeypatch):
     """`subfleet run` answers on standard output; a line nested 100,000 deep raised RecursionError out of the tick."""
     monkeypatch.setattr(dispatch, "registration_problems", lambda: [])
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
-    out = DEEP.decode() + "\n" + json.dumps({"job_id": "20261207-120000-MOCK-1"}) + "\n"
-    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=out, stderr=""))
+    out = lambda cmd: DEEP.decode() + "\n" + json.dumps({"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}) + "\n"  # noqa: E731
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(returncode=0, stdout=out(cmd), stderr=""))
     assert dryrun.main(family="opus", show=lambda job_id: None) == 0
-    assert dryrun.read_meta("opus")["attempts"][0]["job_id"] == "20261207-120000-MOCK-1"
+    assert dryrun.read_meta("opus")["attempts"][0]["job_id"] == subfleet_id("tcf-dryrun-opus")
     m = dryrun.read_meta("opus")
     m["attempts"][0].update(state="passed", launch_shape="MOCK-tried")
     dryrun.write_meta(m)
     row, att = dispatch_one("opus", monkeypatch, "2026-11-20T11:00:00Z")
-    assert att["job_id"] == "20261207-120000-MOCK-1"
+    assert att["job_id"] == subfleet_id(row["name"])
 
 
 @pytest.mark.parametrize("error", [TypeError, AttributeError, KeyError, ValueError, RecursionError])
@@ -252,16 +260,21 @@ def test_a_kept_launch_record_that_does_not_read_as_a_launch_has_no_shape(monkey
 SENTINEL = "ACCT-4532-0151-1283-0366 /Users/MOCK-private/evidence/MOCKfile.md"
 
 
-@pytest.mark.parametrize("job, state", [("MOCK-1", "passed"), (f"20261207-120000-tcf {SENTINEL}", "failed")])
-def test_nothing_subfleet_supplies_reaches_the_public_dry_run_record_unchecked(monkeypatch, job, state):
+@pytest.mark.parametrize("job, state", [(subfleet_id("tcf-dryrun-opus"), "passed"), (f"20261207-120000-tcf {SENTINEL}", "failed")])
+def test_nothing_subfleet_supplies_reaches_the_public_dry_run_record_unchecked(monkeypatch, capsys, job, state):
     """verify-publictext, end to end: Subfleet names the job, its state, its finish time and its lane; the public
-    record shows a job state Subfleet ends a job in, a finish time that reads as one, and no id at all. A job
-    id that is no plain folder name names no lane folder, so that dry run fails and nothing is read for it."""
+    record shows a job state Subfleet ends a job in, a finish time that reads as one, and no id at all. A job id
+    other than Subfleet's for the dry run's name is never kept (fix-7 D5); one that an earlier version kept, and
+    that is no plain folder name, names no lane folder, so that dry run fails and nothing is read for it."""
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(
         returncode=0, stdout=json.dumps({"job_id": job}) + "\n", stderr=""))  # fmt: skip
     assert dryrun.main(family="opus", show=lambda job_id: None) == 0
-    write_attempt(paths.JOBS / "MOCK-1" / "a1", "opus", GOOD)
+    if state == "failed":
+        out = capsys.readouterr().out
+        assert dryrun.read_meta("opus")["attempts"] == [] and "ACCT" not in out and "MOCK" not in out
+        dryrun.write_meta(meta("opus", "submitted", job_id=job, dispatched_at="2026-11-20T09:00:00Z"))  # as kept before
+    write_attempt(paths.JOBS / subfleet_id("tcf-dryrun-opus") / "a1", "opus", GOOD)
     shown = {"job": {"state": "succeeded", "finished_at": f"2026-11-20T10:00:00Z {SENTINEL}", "job_id": job, "note": SENTINEL},
              "attempts": [{"state": "succeeded", "attempt_id": f"{job}/a1", "lane_id": SENTINEL, "error": SENTINEL}]}  # fmt: skip
     assert dryrun.main(family="opus", show=lambda job_id: shown) == 0
@@ -729,7 +742,8 @@ def test_dispatch_records_no_job_id_that_does_not_read_as_subfleets(subfleet, mo
     assert all(not store.read_meta(r["context"])["attempts"] for r in store.design_rows())
     assert "refusing to record" in out and "ACCT" not in out and "MOCK-private" not in out
     monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: SimpleNamespace(
-        returncode=0, stdout=json.dumps({"job_id": "20261207-120000-MOCK-9"}) + "\n", stderr=""))  # fmt: skip
+        returncode=0, stdout=json.dumps({"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}) + "\n", stderr=""))  # fmt: skip
     assert dispatch.main(family="opus", limit=1) == 0
-    assert [a["job_id"] for r in store.design_rows() for a in store.read_meta(r["context"])["attempts"]] == ["20261207-120000-MOCK-9"]
+    kept = [(r["name"], a["job_id"]) for r in store.design_rows() for a in store.read_meta(r["context"])["attempts"]]
+    assert [job for _, job in kept] == [subfleet_id(name) for name, _ in kept] and len(kept) == 1
 

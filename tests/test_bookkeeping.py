@@ -16,6 +16,7 @@ from opentimestamps.core.op import OpSHA256
 from opentimestamps.core.serialize import BytesSerializationContext
 from opentimestamps.core.timestamp import DetachedTimestampFile
 from test_audit import claude_record, stream
+from test_dryrun import subfleet_id
 from test_response import answer, fenced
 
 from cutoff import build, cli, collect, design, dispatch, paths, registration, store
@@ -345,7 +346,7 @@ def ready(monkeypatch):
 
     def fake_run(cmd, **kwargs):
         sent.append(cmd)
-        out = '[1, 2]\n"MOCK"\nnot json\n' + json.dumps({"job": {"job_id": f"20261207-120000-MOCK-{len(sent)}"}}) + "\n"
+        out = '[1, 2]\n"MOCK"\nnot json\n' + json.dumps({"job": {"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}}) + "\n"
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -384,7 +385,7 @@ def test_a_refusal_for_one_model_leaves_the_other_running(ready, monkeypatch):
         if "sol61" in cmd:
             return SimpleNamespace(returncode=1, stdout="", stderr="MOCK: lanes closed")
         sent.append(cmd)
-        return SimpleNamespace(returncode=0, stdout=json.dumps({"job_id": f"20261207-120000-MOCK-{len(sent)}"}) + "\n", stderr="")
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}) + "\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", refuse_sol)
     assert dispatch.main() == 0
@@ -399,7 +400,7 @@ def test_dispatch_sends_wave_1_in_order_and_records_each_job(ready):
     assert [c[c.index("-n") + 1] for c in ready] == [r["name"] for r in first]
     for k, r in enumerate(first, 1):
         m = store.read_meta(r["context"])
-        assert m["attempts"][0]["job_id"] == f"20261207-120000-MOCK-{k}" and m["attempts"][0]["state"] == "submitted"
+        assert m["attempts"][0]["job_id"] == subfleet_id(r["name"]) and m["attempts"][0]["state"] == "submitted"
         cmd = ready[k - 1]
         assert cmd[cmd.index("-m") + 1] == design.PIN["opus"] and "-I" in cmd and "read-only" in cmd
         assert cmd[cmd.index("--request-id") + 1] == r["request_id"]

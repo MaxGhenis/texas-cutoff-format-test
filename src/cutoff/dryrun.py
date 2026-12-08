@@ -4,20 +4,23 @@ Each model answers one short prompt that has nothing to do with the study: Subfl
 a product to compute, and a `prior_context` question of its own (whether anything already in the
 model's context besides the prompt mentions arithmetic or asks for a particular word). The prompt goes through the
 same isolated launch as a context (`dispatch.command`) into the same sandbox folder, and the same
-audit reads its records. A dry run passes when the audit passes, the prompt as sent matches the
-dry-run prompt byte for byte, the answer leaves out the sandbox's code word, it gives the right
-product, and its `prior_context` says "none". Any other `prior_context` text waits for the study's
-blinded reading (`cutoff flags`): a clean reading passes the dry run, and a contaminated one fails it
-and holds the model.
+audit reads its records, its event stream read as collect reads a context's (bytes as UTF-8, split at
+line feeds only). A dry run passes when the audit passes, the prompt as sent matches the dry-run prompt
+(`PROMPT`) byte for byte, the answer leaves out the sandbox's code word, it gives the right product, and
+its `prior_context` says "none". Any other `prior_context` text waits for the study's blinded reading
+(`cutoff flags`): a clean reading passes the dry run, and a contaminated one fails it and holds the
+model. While any dry run of a model waits for the reading, whatever launch sent it, its text stays on
+the reading sheet, the model sends no new dry run and dispatch holds it.
 
 A dry run counts only for what it tried (`signature`): the `subfleet run` arguments this package
 gives, the dry-run prompt, the folder's notes, and what Subfleet's policy names for the pin before any
 launch (`provider_policy`: the model's provider, id and effort, and the policy's environment rule).
 When any of them changes, earlier dry runs stop counting and the model needs a new one. An earlier
-dry run still gets collected and judged when its job ends, against the prompt its job was given, and
+dry run still gets collected and judged when its job ends, against `PROMPT` as every dry run is, and
 keeps the state it earned; it just no longer counts (`outputs/dryrun.json` marks each attempt
-`current` or not). So a change that is later undone
-brings its dry runs back, and no caller can discard another's. A change inside Subfleet or a
+`current` or not). So a change that is later undone brings its dry runs back, and no caller can discard
+another's. A passed dry run counts only when it was sent `PROMPT` byte for byte, as its record of the
+prompt it was judged against shows (`_counts`). A change inside Subfleet or a
 provider's CLI leaves the signature alone, so each dry run and context also records the shape of the
 launch Subfleet made (`audit.launch_shape`): the provider's arguments, apart from the session id and
 answer file that name each job, its folder and the environment variables it removed. A context's
@@ -31,12 +34,18 @@ arguments it allows.
 
 The dry run sends no study text, so it checks only the sandbox and may run before the registration's
 stamp. Dispatch holds a model until its dry run has passed, and reads Subfleet's policy once for each
-dispatch (`one_reading`). A dry run that ends with no answer goes again, and so does a withdrawn job.
+dispatch (`one_reading`). A dry run keeps only the job id Subfleet gives a job run under the dry run's
+name (`dispatch.kept_job_id`); any other answer, or a `subfleet run` that raises instead of answering,
+counts as a refusal: one fixed line, nothing recorded, and no more for that model on that tick. A dry
+run that ends with no answer goes again, and so does a withdrawn job.
 After two failed dry runs, three that ended with no answer, one contaminated reading, or a second
 passed dry run left behind, the model stops until a person reads them and sends the next with
 `cutoff dryrun --family F --again`. A change of the launch, a policy file that cannot be read included,
-never ends that hold (`held_over`). The dry-run answer reads as a study answer does (`response._decode`),
-and a record of the wrong form fails its dry run with a fixed problem instead of stopping the tick.
+never ends that hold (`held_over`). The dry-run answer reads as a study answer does
+(`response.extract_json`), by its own key: the last fenced block that holds "prior_context", with the
+trailing-comma repair a context's answer gets. A record of the wrong form fails its dry run with a fixed
+problem instead of stopping the tick. Only an earlier launch's dry run reads the prompt file Subfleet
+keeps beside its job, to keep a copy.
 `outputs/dryrun.json` records each attempt's checks, without lane ids; the records themselves stay in
 the private store.
 """
@@ -48,7 +57,6 @@ import hashlib
 import json
 import re
 import shutil
-import subprocess
 import uuid
 from datetime import datetime, timezone
 
@@ -160,10 +168,20 @@ def signature(family: str) -> str:
     return hashlib.sha256(json.dumps(tried, sort_keys=True).encode()).hexdigest()
 
 
+def _counts(att: dict) -> bool:
+    """Whether a dry run counts toward where its launch stands (`standing`, `authorizing`): a passed one only when
+    the prompt it was judged against, which its record names (`prompt_sha256`), is `PROMPT`. `judge` passes a dry
+    run only when the prompt as sent matches that prompt byte for byte, so a passed dry run counts only when it was
+    sent `PROMPT`. A record judged before dry runs named their prompt has no `prompt_sha256`; only an earlier
+    launch's dry runs lack it, and they keep the state they earned."""
+    want = hashlib.sha256(PROMPT.encode()).hexdigest()
+    return att.get("state") != "passed" or att.get("prompt_sha256", want) == want
+
+
 def current(family: str) -> list[dict]:
-    """The family's dry runs of the launch as it stands now."""
+    """The family's dry runs of the launch as it stands now, apart from a passed one sent another prompt (`_counts`)."""
     sig = signature(family)
-    return [a for a in read_meta(family)["attempts"] if a.get("signature") == sig]
+    return [a for a in read_meta(family)["attempts"] if a.get("signature") == sig and _counts(a)]
 
 
 def _when(stamp) -> datetime | None:
@@ -270,7 +288,7 @@ def held_over(family: str, sig: str | None = None) -> list[list[dict]]:
     sig = signature(family) if sig is None else sig
     groups: dict = {}
     for a in atts:
-        if a.get("signature") != sig:
+        if a.get("signature") != sig and _counts(a):
             groups.setdefault(a.get("signature"), []).append(a)
     out = []
     for group in groups.values():
@@ -282,18 +300,23 @@ def held_over(family: str, sig: str | None = None) -> list[list[dict]]:
 
 
 def standing(family: str) -> str:
-    """passed; live (a dry run awaits its job); review (its `prior_context` awaits the blinded reading);
-    held (two failed dry runs, three with no answer, one read as contaminated, or two passed ones that
-    later launches left behind, and none counting); or due. Only dry runs of the current launch count
-    (`current`), and a passed one stops counting once a context shows a launch shape it did not try
-    (`launched_otherwise`): the model then needs a new one. A hold outlasts any change of the launch,
-    the policy file's included, even one that cannot be read: an earlier launch's dry runs that held
-    the model keep it held (`held_over`) until a person sends the next with `--again`. The policy is
-    read once, so a file rewritten meanwhile cannot show the held launch as both current and not."""
+    """passed; live (a dry run awaits its job); review (a dry run's `prior_context` awaits the blinded
+    reading); held (two failed dry runs, three with no answer, one read as contaminated, or two passed ones
+    that later launches left behind, and none counting); or due. A dry run in review, whatever launch sent
+    it, holds the model in review before anything else counts: no new dry run goes and dispatch waits until
+    its text is filed. Otherwise only dry runs of the current launch count (`current`), a passed one only
+    when it was sent `PROMPT` (`_counts`), and a passed one stops counting once a context shows a launch
+    shape it did not try (`launched_otherwise`): the model then needs a new one. A hold outlasts any change
+    of the launch, the policy file's included, even one that cannot be read: an earlier launch's dry runs
+    that held the model keep it held (`held_over`) until a person sends the next with `--again`. The policy
+    is read once, so a file rewritten meanwhile cannot show the held launch as both current and not."""
+    atts = read_meta(family)["attempts"]
+    if any(a.get("state") == "review" for a in atts):
+        return "review"
     sig = signature(family)
     if held_over(family, sig):
         return "held"
-    return _rule(family, [a for a in read_meta(family)["attempts"] if a.get("signature") == sig])
+    return _rule(family, [a for a in atts if a.get("signature") == sig and _counts(a)])
 
 
 def passed(family: str) -> bool:
@@ -312,11 +335,12 @@ def command(family: str, attempt: int) -> list[str]:
 
 def answer_problems(final: str) -> tuple[list[str], str | None]:
     """Problems with the dry-run answer, and its `prior_context` text. The answer reads as a study answer
-    does (`response._decode`): an object that names a key twice, or JSON nested past `response.MAX_DEPTH`,
-    fails it."""
-    m = re.search(r"```json\s*(\{.*?\})\s*```", final, re.S)
+    does (`response.extract_json`), by the dry run's own key: the last fenced block whose text holds
+    "prior_context" in quotes, whatever its tag, or with no such block the final message from its first "{"
+    to its last "}"; a block that parses only without its trailing commas is read without them; and an
+    object that names a key twice, or JSON nested past `response.MAX_DEPTH`, fails it (`response._decode`)."""
     try:
-        obj = response._decode(m.group(1) if m else final)
+        obj = response.extract_json(final, key="prior_context")
     except response.ResponseError as exc:  # fixed wording and counts, never the answer's text
         return [f"answer: {p}" for p in exc.problems], None
     except RecursionError:
@@ -338,10 +362,13 @@ def answer_problems(final: str) -> tuple[list[str], str | None]:
     return problems, prior
 
 
-def judge(family: str, attempt_folder, prompt: str | None = PROMPT) -> dict:
-    """Audit one collected dry run and check its answer against `prompt`, the prompt its job was given
-    (None when no record of it remains, which fails the check)."""
+def judge(family: str, attempt_folder) -> dict:
+    """Audit one collected dry run and check its answer against `PROMPT`, whatever launch sent it: a dry run
+    passes only when it was sent `PROMPT` byte for byte. The event stream reads as collect reads a context's:
+    its bytes as UTF-8, split at line feeds only, and a stream that is not UTF-8 fails with collect's fixed
+    problem (`collect.NOT_UTF8`). final.md takes a lone surrogate written out, as collect writes it."""
     from . import build
+    from .collect import NOT_UTF8
 
     read = lambda name: (attempt_folder / name).read_text() if (attempt_folder / name).exists() else ""  # noqa: E731
     kept, unread = {}, []
@@ -355,22 +382,26 @@ def judge(family: str, attempt_folder, prompt: str | None = PROMPT) -> dict:
             unread.append(f"records: {name} does not read as a JSON object")
             kept[name] = None
     launch, fin = kept["launch.json"] or {}, kept["finalization.json"]
-    check = (audit.claude if family == "opus" else audit.codex)(read("stream.jsonl"), launch, fin, paths.SANDBOX)
+    path = attempt_folder / "stream.jsonl"
+    raw = path.read_bytes() if path.is_file() else b""
+    try:
+        stream = raw.decode()
+    except UnicodeDecodeError:
+        stream = raw.decode(errors="replace")
+        unread.append(NOT_UTF8)
+    check = (audit.claude if family == "opus" else audit.codex)(stream, launch, fin, paths.SANDBOX)
     problems = unread + list(check["problems"])
     sent = attempt_folder / "prompt.sent.md"
-    if prompt is None:
-        problems.append("the prompt this dry run's job was given is not on record")
-    elif not sent.is_file() or sent.read_bytes() != prompt.encode():
+    if not sent.is_file() or sent.read_bytes() != PROMPT.encode():
         problems.append("the prompt as sent differs from the dry-run prompt")
-    stream = read("stream.jsonl")
     canary = audit.has_canary(stream, build.CANARY_WORD) or audit.has_canary(check["final"], build.CANARY_WORD)
     if canary:
         problems.append("the context wrote the sandbox's code word: it read a folder note")
     more, prior = answer_problems(check["final"])
     problems += more
-    (attempt_folder / "final.md").write_text(check["final"])
+    (attempt_folder / "final.md").write_text(check["final"], errors="backslashreplace")  # a JSON stream can escape a lone surrogate
     record = {
-        "prompt_sha256": None if prompt is None else hashlib.sha256(prompt.encode()).hexdigest(),
+        "prompt_sha256": hashlib.sha256(PROMPT.encode()).hexdigest(),
         "launch_shape": audit.launch_shape(launch),
         "problems": problems,
         "tool_calls": check["tool_calls"],
@@ -408,11 +439,14 @@ def reread(att: dict) -> bool:
 
 
 def flagged_texts() -> dict[str, str]:
-    """Each dry run's `prior_context` text that needs the reading, by key."""
+    """Each dry run's `prior_context` text that needs the reading, by key: every one of the current launch's,
+    and any dry run's that still awaits the reading, whatever launch sent it, so a change of the launch never
+    takes a text off the sheet before it is filed."""
     out = {}
     for fam in design.FAMILIES:
-        for att in current(fam):
-            if att.get("prior_key"):
+        sig = signature(fam)
+        for att in read_meta(fam)["attempts"]:
+            if att.get("prior_key") and (att.get("signature") == sig or att.get("state") == "review"):
                 text = folder() / fam / f"a{att['attempt']}" / "prior_context.txt"
                 out[att["prior_key"]] = text.read_text() if text.exists() else ""
     return out
@@ -454,12 +488,11 @@ def _gather(family: str, att: dict, lanes: list[dict], stale: bool) -> None:
     stream = src / "stream.jsonl" if (src / "stream.jsonl").exists() else src / "stdout"
     if stream.exists():
         shutil.copyfile(stream, dest / "stream.jsonl")
-    # A current dry run answers PROMPT. An earlier one answers the prompt its own job was given, which
-    # Subfleet keeps beside the attempt; with no such record, the sent-prompt check fails it.
-    given = (src.parent / "prompt.md").read_bytes().decode(errors="replace") if (src.parent / "prompt.md").exists() else None
-    if given is not None:
+    # Every dry run answers PROMPT, whatever launch sent it. An earlier launch's dry run keeps a copy of the
+    # prompt its job was given, which Subfleet keeps beside the attempt; a current one never reads that file.
+    if stale and (src.parent / "prompt.md").exists():
         shutil.copyfile(src.parent / "prompt.md", dest / "prompt.submitted.md")
-    att.update(judge(family, dest, given if stale else PROMPT))
+    att.update(judge(family, dest))
 
 
 def collect(family: str, show) -> bool:
@@ -474,8 +507,7 @@ def collect(family: str, show) -> bool:
     for att in meta["attempts"]:
         stale = att.get("signature") != sig  # sent under an earlier launch, prompt or notes: it counts for nothing
         if att["state"] == "review":
-            if not stale:
-                changed |= reread(att)
+            changed |= reread(att)  # whatever launch sent it: its text stays on the sheet until it is filed
             continue
         if att["state"] != "submitted":
             continue
@@ -506,26 +538,25 @@ def collect(family: str, show) -> bool:
 
 def send(family: str, again: bool = False) -> str | None:
     """Send the family's next dry run; `again` records that a person sent it to end a hold. Returns the job
-    id, or None when Subfleet refused it."""
+    id, or None, with nothing recorded, when Subfleet refused the run, raised instead of answering
+    (`dispatch.submit`), or gave an id other than the one it gives a job run under this dry run's name
+    (`dispatch.kept_job_id`): `show` passes the id to a command, so no other id is ever kept."""
+    from . import dispatch
+
     meta = read_meta(family)
     attempt = len(meta["attempts"]) + 1
     prompt_path().parent.mkdir(parents=True, exist_ok=True)
     prompt_path().write_text(PROMPT)
     cmd = command(family, attempt)
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-    job_id = None
-    for line in proc.stdout.splitlines():
-        try:
-            obj = json.loads(line)
-        except (ValueError, RecursionError):
-            continue
-        if isinstance(obj, dict):
-            job = obj.get("job") if isinstance(obj.get("job"), dict) else {}
-            job_id = obj.get("job_id") or job.get("job_id")
-            if job_id:
-                break
-    if proc.returncode != 0 or not (isinstance(job_id, str) and job_id):  # `show` passes the id to a command: text only
+    proc, job_id = dispatch.submit(cmd)
+    if proc is None:
+        print(f"subfleet did not answer the {family} dry run: {dispatch.NO_ANSWER}")
+        return None
+    if proc.returncode != 0 or not job_id:
         print(f"subfleet refused the {family} dry run (rc {proc.returncode}): {proc.stderr[-400:]}")
+        return None
+    if dispatch.kept_job_id(job_id, cmd[cmd.index("-n") + 1]) is None:  # fixed wording: the id is never shown
+        print(f"refusing to record the {family} dry run: {dispatch.OTHER_ID}")
         return None
     meta["attempts"].append({"attempt": attempt, "job_id": job_id, "command": cmd, "signature": signature(family),
                              "dispatched_at": store.now(), "state": "submitted"})  # fmt: skip

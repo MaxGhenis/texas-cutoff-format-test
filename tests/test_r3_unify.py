@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 from test_audit import codex_record, run
-from test_dryrun import GOOD, lanes, write_attempt  # noqa: F401  (lanes is a fixture)
+from test_dryrun import GOOD, lanes, subfleet_id, write_attempt  # noqa: F401  (lanes is a fixture)
 
 from cutoff import collect, dryrun, paths
 
@@ -17,12 +17,16 @@ def test_collect_and_the_dry_run_read_a_finish_time_by_one_pattern():
         assert dryrun.finish_time(value) == collect.timestamp(value)
 
 
-@pytest.mark.parametrize("attempt_id", ["MOCK-other/a1", "../MOCK-other/a1", "MOCK-1/../MOCK-other/a1", "MOCK-1/a1/..",
-                                        "/MOCK-other/a1", "MOCK-1/a0", "MOCK-1/A1", "MOCK-1", "", 5, None, ["MOCK-1/a1"]])  # fmt: skip
+JOB = subfleet_id("tcf-dryrun-opus")  # the job Subfleet makes for the family's first dry run
+
+
+@pytest.mark.parametrize("attempt_id", ["MOCK-other/a1", "../MOCK-other/a1", f"{JOB}/../MOCK-other/a1", f"{JOB}/a1/..",
+                                        "/MOCK-other/a1", f"{JOB}/a0", f"{JOB}/A1", JOB, "", 5, None, [f"{JOB}/a1"]])  # fmt: skip
 def test_a_dry_run_reads_no_folder_but_its_own_jobs_lane(lanes, attempt_id):  # noqa: F811
     """An answering lane's id that names anything but `<job id>/a<n>` fails the dry run, and no other job's records
     stand in for its own: here another job's folder holds an answer that would pass."""
     assert dryrun.main(family="opus", show=lambda job_id: None) == 0
+    assert dryrun.read_meta("opus")["attempts"][0]["job_id"] == JOB
     write_attempt(paths.JOBS / "MOCK-other" / "a1", "opus", GOOD)
     shown = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": attempt_id}]}
     assert dryrun.main(family="opus", show=lambda job_id: shown) == 0
@@ -33,8 +37,8 @@ def test_a_dry_run_reads_no_folder_but_its_own_jobs_lane(lanes, attempt_id):  # 
 
 def test_a_dry_run_reads_its_own_jobs_lane(lanes):  # noqa: F811
     assert dryrun.main(family="opus", show=lambda job_id: None) == 0
-    write_attempt(paths.JOBS / "MOCK-1" / "a1", "opus", GOOD)
-    shown = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": "MOCK-1/a1"}]}
+    write_attempt(paths.JOBS / JOB / "a1", "opus", GOOD)
+    shown = {"job": {"state": "succeeded"}, "attempts": [{"state": "succeeded", "attempt_id": f"{JOB}/a1"}]}
     assert dryrun.main(family="opus", show=lambda job_id: shown) == 0
     assert dryrun.read_meta("opus")["attempts"][0]["state"] == "passed"
 

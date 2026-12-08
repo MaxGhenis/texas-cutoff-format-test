@@ -4,7 +4,9 @@ its brief gave it.
 A grid context answers every question at the six cells; an isolated context answers at its one cell
 and restates its scenario. `parse` checks a filled template and raises `ResponseError` with every
 problem it finds. `read_answer` reads an answer as written first; only an answer that fails gets the
-registered repairs, the same in every arm, before `parse` checks it again.
+registered repairs, the same in every arm, before `parse` checks it again. `extract_json` takes the
+answer from the last fenced block that holds a key in quotes, "nodes" for a context; a dry run's answer
+reads through it too, by its own key, "prior_context".
 """
 
 from __future__ import annotations
@@ -385,14 +387,15 @@ def _loads(text: str) -> tuple[object, list[dict]]:
         return obj, [{"repair": "trailing_comma", "count": len(removed), "before": removed}]
 
 
-def extract_json(text: str, repairs: list | None = None, repair: bool = True) -> dict:
-    """The answer in a final message: its last fenced block whose text holds "nodes" in quotes, whatever
-    the block's tag; with no such block, the text from the first "{" to the last "}". A block that spells
-    the key with an escape ("node\\u0073") is not chosen, so an earlier block that writes it plainly is
-    read instead. Only the chosen block counts: when it does not parse, the answer fails, and no earlier
-    block stands in for it. With `repair`, a block that parses only without its trailing commas is read
-    without them. Read either way, a block fails when an object in it names a key twice or it nests
-    deeper than `MAX_DEPTH`."""
+def extract_json(text: str, repairs: list | None = None, repair: bool = True, key: str = "nodes") -> dict:
+    """The answer in a final message: its last fenced block whose text holds `key` in quotes ("nodes", the
+    template's key for a context's questions, unless a caller names another), whatever the block's tag;
+    with no such block, the text from the first "{" to the last "}". A block that spells the key with an
+    escape ("node\\u0073") is not chosen, so an earlier block that writes it plainly is read instead. Only
+    the chosen block counts: when it does not parse, the answer fails, and no earlier block stands in for
+    it. With `repair`, a block that parses only without its trailing commas is read without them. Read
+    either way, a block fails when an object in it names a key twice or it nests deeper than `MAX_DEPTH`.
+    A dry run's answer reads the same way, by its own key, "prior_context" (`dryrun.answer_problems`)."""
 
     def load(t: str) -> tuple[object, list[dict]]:
         try:
@@ -404,7 +407,7 @@ def extract_json(text: str, repairs: list | None = None, repair: bool = True) ->
         except ValueError as exc:  # the integer-length limit json.loads enforces
             raise ResponseError(["the answer's JSON does not parse: a number has too many digits"]) from exc
 
-    blocks = [b for b in _FENCE.findall(text) if '"nodes"' in b]
+    blocks = [b for b in _FENCE.findall(text) if f'"{key}"' in b]
     if blocks:
         candidate = blocks[-1]
     else:
