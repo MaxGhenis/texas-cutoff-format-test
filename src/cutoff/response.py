@@ -249,8 +249,10 @@ def names_winner(winner, surname: str) -> bool:
     Rep." passes like "Gina Hinojosa, Dem.", and "Rep. Republican Greg Abbott" fails like "Dem. Democratic
     Gina Hinojosa". For Hinojosa "Rep." is no label: outside parentheses it is her seat, a title, so "Rep.
     Gina Hinojosa" passes and "Gina Hinojosa, Rep." fails; inside them it is the rival's party, so "(Rep.)
-    Gina Hinojosa" fails. The counterpart of "Rep. Gina Hinojosa", "Dem. Greg Abbott", fails: the one
-    difference between the two candidates. The text may hold only letters, spaces and . , ( ) ' -, so
+    Gina Hinojosa" fails. Her seat makes the one kind of wording that the two candidates' rules treat
+    differently: a wording with "Rep" or "Rep." before Hinojosa's name reads as it would without that word,
+    and its counterpart, with "Dem" or "Dem." before Abbott's name, fails, as "Dem. Greg Abbott" does. The
+    text may hold only letters, spaces and . , ( ) ' -, so
     "Hinojosa?" names no winner, and neither does "Hinojosa did not win"."""
     if not isinstance(winner, str) or not PLAIN.fullmatch(winner):
         return False
