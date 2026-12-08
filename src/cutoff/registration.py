@@ -10,14 +10,22 @@ it holds the file's path and the first twelve characters of its new SHA-256 (or,
 gone, the path and the word "removed"), so a record for one change does not cover the next.
 
 The local check parses the whole OpenTimestamps proof, needs a calendar's pending receipt or a Bitcoin
-attestation in it, and compares its SHA-256 to the list (`stamped_digest`). The report says which of
-the two the proof holds (`attestations`). Calendar and Bitcoin verification are separate.
+attestation in it, and compares its SHA-256 to the list (`stamped_digest`). A pending attestation
+counts as a calendar's receipt only when its URI is an https address with a host (`_receipt`). The
+report names each kind the proof holds (`attestations`). The check contacts no calendar and reads no
+Bitcoin block: calendar and Bitcoin verification are separate.
+
+Before the stamp the repository holds neither the list nor its proof, and `changes` reports that as no
+fault. Once a public table shows that a context went out (`dispatched`), a missing list is a fault,
+since dispatch sends nothing without the list and its proof.
 """
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import subprocess
+from urllib.parse import urlsplit
 
 from opentimestamps.core.notary import BitcoinBlockHeaderAttestation, PendingAttestation
 from opentimestamps.core.op import OpSHA256
@@ -35,6 +43,8 @@ AFTER_THE_STAMP = ("design/replicates.json",)
 # What a dispatch needs unchanged since the stamp: the stimulus and the tables that name it.
 STIMULUS = ("briefs/grid.md", "briefs/alone.md", "briefs/told.md", "design/prompts.csv", "design/contexts.csv",
             "design/files.json", "design/sandbox.json")  # fmt: skip
+NO_LIST = "no registration: prereg/registration/SHA256SUMS is missing"
+SENT_WITHOUT_A_LIST = "outputs/ lists contexts that went out, and dispatch sends none without the list and its proof"
 
 
 def sha(path) -> str:
@@ -76,9 +86,21 @@ def _proof() -> DetachedTimestampFile | None:
         return None
 
 
+def _receipt(attestation) -> bool:
+    """Whether an attestation reads as a calendar's pending receipt: a pending attestation whose URI is
+    an https address with a host. One with an empty URI or a bare word names no calendar to ask."""
+    if not isinstance(attestation, PendingAttestation):
+        return False
+    try:
+        uri = urlsplit(attestation.uri)
+    except ValueError:
+        return False
+    return uri.scheme == "https" and bool(uri.hostname)
+
+
 def _held(proof: DetachedTimestampFile) -> dict:
     found = [attestation for _, attestation in proof.timestamp.all_attestations()]
-    return {"pending": sum(isinstance(a, PendingAttestation) for a in found),
+    return {"pending": sum(_receipt(a) for a in found),
             "bitcoin": sorted({a.height for a in found if isinstance(a, BitcoinBlockHeaderAttestation)})}  # fmt: skip
 
 
@@ -100,7 +122,7 @@ def stamped_digest() -> str | None:
 def stamp_problems() -> list[str]:
     """Why the list and its proof do not stand together (empty when they do)."""
     if not (REGISTRATION / "SHA256SUMS").exists():
-        return ["no registration: prereg/registration/SHA256SUMS is missing"]
+        return [NO_LIST]
     if not (REGISTRATION / "SHA256SUMS.ots").exists():
         return ["the registration has no OpenTimestamps stamp (SHA256SUMS.ots)"]
     digest = stamped_digest()
@@ -152,7 +174,7 @@ def problems(names=None) -> list[str]:
     """Why a dispatch may not run: no stamped list, or a stimulus file that differs from it."""
     names = STIMULUS if names is None else names
     if not (REGISTRATION / "SHA256SUMS").exists():
-        return ["no registration: prereg/registration/SHA256SUMS is missing"]
+        return [NO_LIST]
     out = stamp_problems()
     listed = manifest()
     for rel in names:
@@ -169,12 +191,30 @@ def deviation_records() -> list:
     return sorted(folder.glob("*.md")) if folder.is_dir() else []
 
 
-def changes() -> dict:
-    """Every registered file that differs from the stamped list, with the deviation records naming it."""
+def dispatched() -> bool:
+    """Whether a public table shows that a study context went out: `outputs/attempts.csv` or
+    `outputs/answers.csv` holds a row under its header. Dry runs enter neither table."""
+    for name in ("attempts.csv", "answers.csv"):
+        path = paths.OUTPUTS / name
+        if path.is_file():
+            with path.open(newline="") as f:
+                if sum(1 for row in csv.reader(f) if row) > 1:
+                    return True
+    return False
+
+
+def changes(sent: bool | None = None) -> dict:
+    """Every registered file that differs from the stamped list, with the deviation records naming it.
+    `sent` says whether any context went out, for a caller that has read the public tables already;
+    without it, `dispatched` reads them."""
     if not (REGISTRATION / "SHA256SUMS").exists():
         # A proof without its list means someone removed the list: that is a change, not a clean slate.
+        # So does a context that went out, since dispatch sends none without the list and its proof.
         orphan = (REGISTRATION / "SHA256SUMS.ots").exists()
-        return {"registered": False, "stamped": False, "stamp_problems": stamp_problems() if orphan else [], "changed": []}
+        problems = stamp_problems() if orphan else []
+        if dispatched() if sent is None else sent:
+            problems.append(SENT_WITHOUT_A_LIST)
+        return {"registered": False, "stamped": False, "stamp_problems": problems, "changed": []}
     records = [(p, p.read_text(errors="replace")) for p in deviation_records()]
     listed = manifest()
     found = {rel: _state(rel, digest) for rel, digest in listed.items()}
@@ -202,16 +242,26 @@ def unrecorded(ch: dict) -> list[str]:
 def describe(ch: dict) -> list[str]:
     """Lines for a report or a terminal."""
     if not ch["registered"]:
-        if ch.get("stamp_problems"):
-            return ["Registration: the proof stands without its list (prereg/registration/SHA256SUMS is missing)."]
-        return ["Registration: none found (prereg/registration/SHA256SUMS is missing)."]
-    if ch["stamped"] and (blocks := (ch.get("attestations") or {}).get("bitcoin")):
-        lines = [f"Registration: the list matches its OpenTimestamps proof, which holds a Bitcoin attestation at "
-                 f"block {', '.join(map(str, blocks))} (checked offline; compare that block's Merkle root to "
-                 "verify it)."]  # fmt: skip
+        problems = ch.get("stamp_problems") or []
+        found = "the proof stands without its list" if NO_LIST in problems else "none found"
+        sent = f", though {SENT_WITHOUT_A_LIST}" if SENT_WITHOUT_A_LIST in problems else ""
+        return [f"Registration: {found} (prereg/registration/SHA256SUMS is missing){sent}."]
+    held = ch.get("attestations") or {}
+    pending = held.get("pending") or 0
+    receipts = "a calendar's pending receipt" if pending <= 1 else f"{pending} pending calendar receipts"
+    if ch["stamped"] and (blocks := held.get("bitcoin")):
+        # The report names each kind the proof holds, and every block.
+        several = len(blocks) > 1
+        holds = (f"Bitcoin attestations at blocks {', '.join(map(str, blocks[:-1]))} and {blocks[-1]}" if several else
+                 f"a Bitcoin attestation at block {blocks[0]}")  # fmt: skip
+        checked = "each" if several else "it"
+        if pending:
+            holds, checked = f"{holds} and {receipts}", f"{'each' if several else 'the'} Bitcoin attestation"
+        lines = [f"Registration: the list matches its OpenTimestamps proof, which holds {holds} (checked offline; "
+                 f"`ots verify` checks {checked} against {'its' if several else 'that'} block's Merkle root)."]  # fmt: skip
     elif ch["stamped"]:
-        lines = ["Registration: the list matches its OpenTimestamps proof, which holds only a calendar's pending "
-                 "receipt, with no Bitcoin attestation yet (checked offline)."]  # fmt: skip
+        lines = [f"Registration: the list matches its OpenTimestamps proof, which holds only {receipts}, with no Bitcoin "
+                 "attestation yet (checked offline)."]  # fmt: skip
     else:
         lines = ["Registration: NOT STAMPED: " + "; ".join(ch.get("stamp_problems") or ["no proof"]) + "."]
     if not ch["changed"]:

@@ -67,7 +67,8 @@ def table() -> str:
         "Assumed spreads, not results: no context's answer enters this table.",
         "",
         f"Margin {margin:g} points; 16 evidence files; grid jumps assumed to vary as much as "
-        "sqrt(S) times the within-cell spread (as if a grid context's six answers varied independently).",
+        "sqrt(S) times the within-cell spread (as if a grid context's six answers varied independently, and "
+        "an answer at a cell spread as much in the grid arm as in the isolated arms).",
         "",
         "| Spread within a cell (points) | Spread of the true difference across files | Contexts a cell | Standard error | "
         "Chance equivalence shows if the arms agree | Smallest difference found 4 times in 5 |",

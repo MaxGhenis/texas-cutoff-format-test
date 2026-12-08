@@ -534,7 +534,8 @@ def test_main_writes_results_from_the_store(monkeypatch):
     assert A.main() == 0
     out = json.loads((paths.OUTPUTS / "results.json").read_text())
     assert out["main"]["pooled"][ERCOT]["differences"]["alone-grid"]["verdict"] == "equivalent"
-    assert out["registration"] == {"registered": False, "stamped": False, "stamp_problems": [], "changed": []}
+    sent = A.registration.SENT_WITHOUT_A_LIST  # the MOCK tables list attempts, and no list stands behind them
+    assert out["registration"] == {"registered": False, "stamped": False, "stamp_problems": [sent], "changed": []}
     assert "Registration: none found" in (paths.OUTPUTS / "results.md").read_text()
     assert math.isclose(out["main"]["contexts"], len({r["context"] for r in rows}))
 
