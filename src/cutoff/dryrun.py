@@ -43,8 +43,9 @@ passed dry run left behind, the model stops until a person reads them and sends 
 `cutoff dryrun --family F --again`. A change of the launch, a policy file that cannot be read included,
 or of the dry-run prompt never ends that hold (`held_over`), and a return to an earlier launch never
 brings back a hold that a later `--again` ended. The dry run a person sends that way restarts the counts
-for every launch and is that hold's last try: when it fails, the model stops again at once (`_rule`). A
-dry run still out when the person sent it keeps counting when its result comes (`open`). The dry-run answer reads as a study answer does
+for every launch and is that hold's last try: while it is out the model waits, and when it fails the
+model stops again at once (`standing`, `_rule`). A dry run still out when the person sent it keeps
+counting when its result comes (`open`). The dry-run answer reads as a study answer does
 (`response.extract_json`), by its own key: the last fenced block that holds "prior_context", with the
 trailing-comma repair a context's answer gets. A record of the wrong form fails its dry run with a fixed
 problem instead of stopping the tick. Only an earlier launch's dry run reads the prompt file Subfleet
@@ -261,8 +262,9 @@ def drifted(family: str, att: dict) -> int:
 
 
 def authorizing(family: str) -> dict | None:
-    """The dry run that clears the family's contexts now: the latest current one that passed and that no
-    context has left behind. None when none does (`standing` is then not `passed`)."""
+    """The dry run that clears the family's contexts while `standing` is `passed`: the latest current one that
+    passed and that no context has left behind, or None. Dispatch asks only after `passed`, since a launch that
+    the last try holds (`_rule`) can still have an older pass."""
     cleared = [a for a in current(family) if a["state"] == "passed" and not drifted(family, a)]
     return cleared[-1] if cleared else None
 
@@ -322,9 +324,10 @@ def held_over(family: str, sig: str | None = None) -> list[list[dict]]:
 
 
 def standing(family: str) -> str:
-    """passed; live (a dry run awaits its job); review (a dry run's `prior_context` awaits the blinded
-    reading); held (two failed dry runs, three with no answer, one read as contaminated, or two passed ones
-    that later launches left behind, and none counting); or due. A dry run in review, whatever launch sent
+    """passed; live (a dry run awaits its job, or the dry run a person sent with `--again` is still out);
+    review (a dry run's `prior_context` awaits the blinded reading); held (two failed dry runs, three with no
+    answer, one read as contaminated, or two passed ones that later launches left behind, among those that
+    count toward a hold, and none counting as a pass; or a failed `--again` dry run); or due. A dry run in review, whatever launch sent
     it, holds the model in review before anything else counts: no new dry run goes and dispatch waits until
     its text is filed. Otherwise only dry runs of the current launch count, a passed one passes it only
     when it was sent `PROMPT` (`_counts`), and a passed one stops counting once a context shows a launch
@@ -340,7 +343,11 @@ def standing(family: str) -> str:
     sig = signature(family)
     if held_over(family, sig):
         return "held"
-    return _rule(family, [a for a in atts if a.get("signature") == sig], last_again(atts))
+    again = last_again(atts)
+    verdict = _rule(family, [a for a in atts if a.get("signature") == sig], again)
+    if verdict in ("passed", "due") and again is not None and again["state"] == "submitted":
+        return "live"  # the hold's last try is out: nothing goes, under an older pass or a new dry run, until it ends
+    return verdict
 
 
 def passed(family: str) -> bool:
@@ -568,7 +575,7 @@ def send(family: str, again: bool = False) -> str | None:
     from . import dispatch
 
     meta = read_meta(family)
-    attempt = len(meta["attempts"]) + 1
+    attempt = max((a.get("attempt") or 0 for a in meta["attempts"]), default=0) + 1  # `last_again` reads the highest
     prompt_path().parent.mkdir(parents=True, exist_ok=True)
     prompt_path().write_text(PROMPT)
     cmd = command(family, attempt)
@@ -586,7 +593,8 @@ def send(family: str, again: bool = False) -> str | None:
                              "dispatched_at": store.now(), "state": "submitted"})  # fmt: skip
     if again:  # the dry runs still out keep counting toward a hold when their results come (`counted`)
         meta["attempts"][-1]["again"] = True
-        meta["attempts"][-1]["open"] = [a.get("attempt") for a in meta["attempts"][:-1] if a.get("state") in ("submitted", "review")]
+        meta["attempts"][-1]["open"] = [a["attempt"] for a in meta["attempts"][:-1]
+                                        if a.get("state") in ("submitted", "review") and a.get("attempt") is not None]
     write_meta(meta)
     return job_id
 
@@ -644,17 +652,23 @@ def main(family: str | None = None, again: bool = False, show=None) -> int:
             if s == "review":
                 print(f"holding {fam}: its dry run's prior_context awaits the blinded reading (cutoff flags)")
             elif s == "held" and not again:
+                atts = read_meta(fam)["attempts"]
+                last = last_again(atts)
                 print(f"holding {fam}: its dry runs failed {MAX_FAILED} times, ended with no answer {MAX_LOST} "
                       f"times, one read as contaminated, or Subfleet launched later contexts differently from "
-                      f"{MAX_DRIFTED} passed ones; read them in {folder() / fam} and send the next "
+                      f"{MAX_DRIFTED} passed ones, since the last dry run sent with `--again`, or that dry run "
+                      f"failed; read them in {folder() / fam} and send the next "
                       f"with `cutoff dryrun --family {fam} --again`")  # fmt: skip
-                holding = [*current(fam), *(a for group in held_over(fam) for a in group)]
+                sig = signature(fam)
+                holding = [a for a in (*(a for a in atts if a.get("signature") == sig),
+                                       *(a for group in held_over(fam) for a in group)) if counted(a, last)]
                 left = (c for a in holding if a["state"] == "passed" for c in launched_otherwise(fam, a))
                 if moved := list(dict.fromkeys(left)):  # one context can leave two dry runs behind: name it once
                     print(f"{fam}: launched differently from a passed dry run: {', '.join(moved)} "
                           f"(their launch records sit under {store.contexts_dir()})")  # fmt: skip
             elif s == "due" or (s == "held" and again):
-                if any(drifted(fam, a) for a in current(fam) if a["state"] == "passed"):
+                last = last_again(read_meta(fam)["attempts"])
+                if any(drifted(fam, a) for a in current(fam) if a["state"] == "passed" and counted(a, last)):
                     print(f"{fam}: Subfleet launched a later context differently from its passed dry run, "
                           "so it gets a new one")  # fmt: skip
                 if problems:

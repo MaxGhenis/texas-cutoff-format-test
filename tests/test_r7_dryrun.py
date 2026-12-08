@@ -360,19 +360,72 @@ def test_an_again_dry_run_with_no_answer_goes_again(monkeypatch):
     assert _hold(monkeypatch, [*fails, dict(lost, again=True), lost, lost]) == "held"
 
 
+def test_only_the_latest_again_dry_run_sets_the_counts_and_the_last_try(monkeypatch):
+    sig = dryrun.signature("opus")
+    fails = [{"state": "failed", "signature": sig}] * 2
+    first = {"state": "failed", "signature": "MOCK-X", "again": True}
+    assert _hold(monkeypatch, [*fails, first]) == "held"
+    assert _hold(monkeypatch, [*fails, first, {"state": "lost", "signature": sig, "again": True}]) == "due"
+    assert _hold(monkeypatch, [*fails, first, {"state": "passed", "signature": sig, "again": True}]) == "passed"
+    behind = {"state": "passed", "signature": sig, "again": True, "behind": True}
+    assert _hold(monkeypatch, [*fails, first, behind]) == "due"
+
+
+def test_the_model_waits_while_the_again_dry_run_is_out(monkeypatch):
+    """The last try's result decides: an older pass clears nothing, and no new dry run goes, until it ends."""
+    sig = dryrun.signature("opus")
+    atts = [{"state": "passed", "signature": sig}, *[{"state": "failed", "signature": "MOCK-X"}] * 2]
+    out = {"state": "submitted", "signature": sig, "again": True}
+    assert _hold(monkeypatch, [*atts, out]) == "live" and dryrun.passed("opus") is False
+    assert _hold(monkeypatch, [*fails_of("MOCK-X"), dict(out, signature="MOCK-Y")]) == "live"  # not due: no new dry run
+    assert _hold(monkeypatch, [*atts, dict(out, state="passed")]) == "passed"
+    assert _hold(monkeypatch, [*atts, dict(out, state="failed")]) == "held"
+    two = [*fails_of(sig), {"state": "submitted", "signature": "MOCK-Y"}]
+    assert _hold(monkeypatch, [*two, dict(out, open=[3])]) == "live"
+    two[2] = {"state": "failed", "signature": "MOCK-Y"}  # one failure in the window: the last try still decides
+    assert _hold(monkeypatch, [*two, dict(out, open=[3])]) == "live"
+    two[2] = dict(two[2], contaminated=True)  # the dry run still out at the `--again` reads as contaminated
+    assert _hold(monkeypatch, [*two, dict(out, open=[3])]) == "held"
+
+
+def fails_of(sig: str) -> list[dict]:
+    return [{"state": "failed", "signature": sig}] * 2
+
+
+def test_the_held_line_names_a_failed_last_try_and_only_counted_drift(monkeypatch, lanes, capsys):
+    write_policy(POLICY)
+    sig = dryrun.signature("opus")
+    _hold(monkeypatch, [*fails_of(sig), {"state": "failed", "signature": sig, "again": True}])
+    dryrun.main(family="opus", show=lambda job_id: None)
+    out = capsys.readouterr().out
+    assert "or that dry run failed" in out and "opus dry run: held" in out and lanes == []
+    behind = {"state": "passed", "signature": sig, "behind": True}
+    _hold(monkeypatch, [behind, behind, {"state": "lost", "signature": sig, "again": True}])
+    dryrun.main(family="opus", show=lambda job_id: None)
+    out = capsys.readouterr().out
+    assert len(lanes) == 1 and "launched a later context differently" not in out  # due: the last try had no answer
+    monkeypatch.setattr(dryrun, "launched_otherwise", lambda fam, a: [f"MOCK-ctx a{a['attempt']}"] if a.get("behind") else [])
+    _hold(monkeypatch, [behind, behind, {"state": "failed", "signature": sig, "again": True}])
+    dryrun.main(family="opus", show=lambda job_id: None)
+    assert "MOCK-ctx" not in capsys.readouterr().out  # held by the last try: the passes before it name nothing
+    _hold(monkeypatch, [{"state": "lost", "signature": sig, "again": True}, behind, behind])
+    dryrun.main(family="opus", show=lambda job_id: None)
+    assert "launched differently from a passed dry run: MOCK-ctx a2, MOCK-ctx a3" in capsys.readouterr().out
+
+
 def test_again_records_the_dry_runs_still_out(lanes):
     """`send` with `again` lists the attempts still out, and the public record shows both fields."""
     write_policy(POLICY)
     dryrun.write_meta({"family": "opus", "attempts": [
-        {"attempt": 1, "state": "submitted", "signature": "MOCK-Y", "job_id": "MOCK-out"},
-        {"attempt": 2, "state": "failed", "signature": "MOCK-X"},
-        {"attempt": 3, "state": "failed", "signature": "MOCK-X"}]})  # fmt: skip
+        {"attempt": 1, "state": "failed", "signature": "MOCK-X"},
+        {"attempt": 2, "state": "submitted", "signature": "MOCK-Y", "job_id": "MOCK-out"},
+        {"attempt": 5, "state": "failed", "signature": "MOCK-X"}]})  # fmt: skip  # the next follows the highest
     dryrun.main(family="opus", again=True, show=lambda job_id: None)
     sent = dryrun.read_meta("opus")["attempts"][-1]
-    assert len(lanes) == 1 and sent["again"] is True and sent["open"] == [1]
+    assert len(lanes) == 1 and sent["attempt"] == 6 and sent["again"] is True and sent["open"] == [2]
     dryrun.write_public()
     public = json.loads((paths.OUTPUTS / "dryrun.json").read_text())["opus"]["attempts"][-1]
-    assert public["again"] is True and public["open"] == [1]
+    assert public["again"] is True and public["open"] == [2]
 
 
 # ------------------------------------------------------- D5: send and dispatch keep only Subfleet's id for their name

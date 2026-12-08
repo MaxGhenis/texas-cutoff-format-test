@@ -412,7 +412,7 @@ def test_a_person_sent_dry_run_that_fails_under_an_earlier_launch_holds_again(su
     dryrun.main(family="sol", again=True, show=lambda job_id: None)
     assert dryrun.standing("sol") == "live" and len(subfleet) == 1
     _edit_env(paths.JOBS.parent / "policy.json")
-    assert dryrun.standing("sol") == "due"  # the person's dry run is still out: nothing holds yet
+    assert dryrun.standing("sol") == "live"  # the person's dry run is still out: no new dry run goes until it ends
     m = dryrun.read_meta("sol")
     m["attempts"][-1]["state"] = "failed"
     dryrun.write_meta(m)
