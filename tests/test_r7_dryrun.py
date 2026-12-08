@@ -267,6 +267,36 @@ def test_an_earlier_launchs_pass_of_another_prompt_leaves_its_failures_holding(p
     assert dryrun.standing("opus") == standing
 
 
+@pytest.mark.parametrize("prompt", [dryrun.PROMPT, NOTE + dryrun.PROMPT, None])
+def test_a_drift_hold_outlasts_a_change_of_the_dry_run_prompt(prompt, monkeypatch):
+    """Two passed dry runs that later launches left behind hold the model whatever prompt they were judged against.
+    A change of the dry-run prompt changes the signature, so the two become an earlier launch's; the hold stands
+    until a person sends the next dry run with `--again`."""
+    monkeypatch.setattr(dryrun, "drifted", lambda fam, a: 1 if a.get("state") == "passed" else 0)
+    earlier = [{"attempt": k, "state": "passed", "signature": "MOCK-earlier", "launch_shape": "MOCK-tried"} for k in (1, 2)]
+    for a in earlier:
+        if prompt is not None:
+            a["prompt_sha256"] = sha(prompt)
+    dryrun.write_meta({"family": "opus", "attempts": earlier})
+    assert dryrun.standing("opus") == "held" and len(dryrun.held_over("opus")) == 1
+    again = {"attempt": 3, "state": "submitted", "signature": dryrun.signature("opus"), "again": True}
+    dryrun.write_meta({"family": "opus", "attempts": [*earlier, again]})
+    assert dryrun.held_over("opus") == [] and dryrun.standing("opus") == "live"
+
+
+def test_a_pass_of_another_prompt_left_behind_counts_toward_the_hold_of_its_own_launch(monkeypatch):
+    """Within the current launch, a passed dry run judged against another prompt passes nothing, and once a later
+    launch leaves it behind it counts toward the drift hold like any other."""
+    monkeypatch.setattr(dryrun, "drifted", lambda fam, a: 1 if a.get("state") == "passed" else 0)
+    sig = dryrun.signature("opus")
+    atts = [{"attempt": 1, "state": "passed", "signature": sig, "launch_shape": "MOCK-tried", "prompt_sha256": sha(p)}
+            for p in (dryrun.PROMPT,)]
+    atts.append({"attempt": 2, "state": "passed", "signature": sig, "launch_shape": "MOCK-tried",
+                 "prompt_sha256": sha(NOTE + dryrun.PROMPT)})  # fmt: skip
+    dryrun.write_meta({"family": "opus", "attempts": atts})
+    assert dryrun.standing("opus") == "held"
+
+
 # ------------------------------------------------------- D5: send and dispatch keep only Subfleet's id for their name
 
 ARABIC = "٢٠٢٦١٢٠٧"  # 20261207 in digits that are not ASCII

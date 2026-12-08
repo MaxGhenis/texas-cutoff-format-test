@@ -169,8 +169,8 @@ def signature(family: str) -> str:
 
 
 def _counts(att: dict) -> bool:
-    """Whether a dry run counts toward where its launch stands (`standing`, `authorizing`): a passed one only when
-    the prompt it was judged against, which its record names (`prompt_sha256`), is `PROMPT`. `judge` passes a dry
+    """Whether a dry run can pass its launch (`_rule`, `authorizing`): a passed one only when the prompt it was
+    judged against, which its record names (`prompt_sha256`), is `PROMPT`. `judge` passes a dry
     run only when the prompt as sent matches that prompt byte for byte, so a passed dry run counts only when it was
     sent `PROMPT`. A record judged before dry runs named their prompt has no `prompt_sha256`; only an earlier
     launch's dry runs lack it, and they keep the state they earned."""
@@ -265,10 +265,14 @@ def authorizing(family: str) -> dict | None:
 
 
 def _rule(family: str, atts: list[dict]) -> str:
-    """Where one launch's dry runs stand, by the rule `standing` gives."""
+    """Where one launch's dry runs stand, by the rule `standing` gives. Only a passed dry run that was sent `PROMPT`
+    (`_counts`) and that no later launch left behind passes the launch. Every passed one that a later launch left
+    behind counts toward the drift hold, whatever prompt it was judged against: a change of the dry-run prompt
+    changes the signature, and must not end a hold that only `--again` ends."""
     states = [a["state"] for a in atts]
-    left = sum(a["state"] == "passed" and drifted(family, a) > 0 for a in atts)
-    if states.count("passed") > left:
+    behind = [a["state"] == "passed" and drifted(family, a) > 0 for a in atts]
+    left = sum(behind)
+    if any(a["state"] == "passed" and _counts(a) and not b for a, b in zip(atts, behind)):
         return "passed"
     if "submitted" in states:
         return "live"
@@ -288,7 +292,7 @@ def held_over(family: str, sig: str | None = None) -> list[list[dict]]:
     sig = signature(family) if sig is None else sig
     groups: dict = {}
     for a in atts:
-        if a.get("signature") != sig and _counts(a):
+        if a.get("signature") != sig:
             groups.setdefault(a.get("signature"), []).append(a)
     out = []
     for group in groups.values():
@@ -304,9 +308,10 @@ def standing(family: str) -> str:
     reading); held (two failed dry runs, three with no answer, one read as contaminated, or two passed ones
     that later launches left behind, and none counting); or due. A dry run in review, whatever launch sent
     it, holds the model in review before anything else counts: no new dry run goes and dispatch waits until
-    its text is filed. Otherwise only dry runs of the current launch count (`current`), a passed one only
+    its text is filed. Otherwise only dry runs of the current launch count, a passed one passes it only
     when it was sent `PROMPT` (`_counts`), and a passed one stops counting once a context shows a launch
-    shape it did not try (`launched_otherwise`): the model then needs a new one. A hold outlasts any change
+    shape it did not try (`launched_otherwise`): the model then needs a new one, and that left-behind pass
+    counts toward the drift hold whatever prompt it was judged against (`_rule`). A hold outlasts any change
     of the launch, the policy file's included, even one that cannot be read: an earlier launch's dry runs
     that held the model keep it held (`held_over`) until a person sends the next with `--again`. The policy
     is read once, so a file rewritten meanwhile cannot show the held launch as both current and not."""
@@ -316,7 +321,7 @@ def standing(family: str) -> str:
     sig = signature(family)
     if held_over(family, sig):
         return "held"
-    return _rule(family, [a for a in atts if a.get("signature") == sig and _counts(a)])
+    return _rule(family, [a for a in atts if a.get("signature") == sig])
 
 
 def passed(family: str) -> bool:
