@@ -8,11 +8,14 @@ prompt as sent) and checks, by family:
   in plan mode, and loads no settings file, memory or MCP server. It holds no argument beyond the ones
   `CLAUDE_BARE` and `CLAUDE_VALUED` name, each valued flag once, so nothing adds to the system prompt;
   its inline setting holds environment variables and nothing else, and the only one it may set is
-  Subfleet's watchdog (`CLAUDE_ENV`), to any text. The stream's one init event agrees; every assistant
-  message names that model; the result's usage lists that model only; Subfleet attests it. The audit
-  lists no event types for Claude Code, whose types change from version to version; it reads tool calls
-  from assistant messages, and the launch adds no partial messages, since `--include-partial-messages`
-  is an argument the audit does not know.
+  Subfleet's watchdog (`CLAUDE_ENV`), to any text. The stream's one init event agrees, and no assistant,
+  user or result event comes before it (other system events may); every assistant message names that
+  model; the stream's one result is its last event, its usage lists that model only, and when it counts
+  turns (`num_turns`) it counts one; Subfleet attests it. The audit lists no event types for Claude Code,
+  whose types change from version to version. It reads tool use from each envelope Claude Code writes it
+  in (`_tool_uses`): a `tool_use` or `server_tool_use` block in an assistant message, a `tool_result`
+  block in a user message, a `tool_progress` event, and a partial `stream_event` that starts such a block
+  or whose delta is one, and it counts each tool-use id once. Events of any other type show no tool.
 - **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session that
   writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
   search and multi-agent mode off. It holds no argument beyond the ones `CODEX_BARE` and `CODEX_VALUED`
@@ -20,12 +23,15 @@ prompt as sent) and checks, by family:
   `-c` key as a dotted path into one configuration tree, in order, so no key may appear twice or lie on
   another's path (`features.memories.x` under `features.memories`), whatever space or quotes stand
   around a name. Codex's answer file (`--output-last-message`), when the launch names one, is an
-  absolute path outside the sandbox. Every event in the stream has a type Codex documents
-  (`CODEX_EVENTS`), and every item event holds an item that is a JSON object. The stream holds one turn,
-  started and completed, and none failed; the answer is the last agent message completed between the
-  turn's start and its completion, and that message must hold text. Of the errors Codex writes on the
-  way, two notices of a dropped connection fail nothing: that it is reconnecting, an event
-  (`CODEX_RETRY`), and that the connection came back over HTTPS, an item (`CODEX_NOTICE`). After its
+  absolute path outside the sandbox: no folder on its path is the sandbox, compared by the folder's
+  identity, so a case alias, a Unicode-normalization alias or a symlink does not hide the sandbox. Every
+  event in the stream has a type Codex documents (`CODEX_EVENTS`), and every item event holds an item
+  that is a JSON object. The stream holds one thread, started before its one turn, and the turn started
+  and completed, none failed, and its completion is the stream's last event; the answer is the last agent
+  message completed between the turn's start and its completion, and that message must hold text. Of the
+  errors Codex writes on the way, two notices of a dropped connection fail nothing: that it is
+  reconnecting, an event (`CODEX_RETRY`), and that the connection came back over HTTPS, an item
+  (`CODEX_NOTICE`), each wherever it stands before the turn completes. After its
   fixed words, each notice holds no control character (C0, DEL or C1), line or paragraph separator, or
   byte-order mark. Every other error event or item fails the context. A read-only Codex session keeps a
   shell, so the stream check is what fails a context that runs a command. An isolated ephemeral Codex
@@ -39,9 +45,11 @@ prompt as sent) and checks, by family:
   context. A launch or finalization record, attestation or outcome that is not a JSON object fails the
   context with a fixed problem. So does any line of the stream that is not blank and does not read as
   exactly one JSON object (`_read`): text beside an event, two events on one line, JSON of another kind,
-  an object that names a key twice at any depth, or JSON the parser cannot read (nested too deep, or a
-  number too long). No record that parses as JSON
-  makes the audit raise: a field of the wrong type reads as empty or fails the check that reads it.
+  an object that names a key twice at any depth, NaN, Infinity or -Infinity at any depth (or a number too
+  large for a float, which Python reads as Infinity), or JSON the parser cannot read (nested too deep, or
+  a number too long). An inline setting that holds such a constant fails as one that does not read. No
+  record that parses as JSON makes the audit raise: a field of the wrong type reads as empty or fails the
+  check that reads it.
 
 Each problem the audit reports goes to the public tables, so a problem gives a count or a fixed text
 where a list would name a lane's tools, servers, folders or models, and the public model field names
@@ -51,14 +59,18 @@ Separately, `prior_flag` marks an answer whose `forecaster.prior_context` says m
 for the blinded reading the README describes, `prior_key` files its text under its rubric (a study
 context's or a dry run's), and `has_canary` reports whether a text carries the
 sandbox's code word. `collect` and `dryrun` give it the whole stream Subfleet keeps, so the word fails
-a context wherever that stream carries it: its answer or an earlier message. Neither provider's stream
-keeps the model's reasoning text as launched, so the check cannot see a word named only there.
+a context wherever that stream carries it: its answer or an earlier message. It finds the word only as
+the text it is given spells it: in a raw stream, a JSON escape such as `\\u0071` for `q` hides a letter,
+so a caller must scan the decoded strings too. Neither provider's stream keeps the model's reasoning text
+as launched, so the check cannot see a word named only there. Every other check in the audit reads
+decoded JSON, so an escape changes nothing it compares.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 
@@ -107,6 +119,10 @@ class _Repeated(ValueError):
     """An object in a stream line names a key twice."""
 
 
+class _NotJSON(ValueError):
+    """A constant JSON lacks (NaN, Infinity or -Infinity), or a number too large for a float, which reads as Infinity."""
+
+
 def _once(items: list[tuple[str, object]]) -> dict:
     """An object from its members, refusing a key named twice: a parser keeps only the last of two members
     with one name, so a second `item` or `message` could hide a tool call in the first."""
@@ -116,7 +132,20 @@ def _once(items: list[tuple[str, object]]) -> dict:
     return obj
 
 
-_DECODER = json.JSONDecoder(object_pairs_hook=_once)
+def _constant(name: str):
+    """Python's parser reads NaN, Infinity and -Infinity, which JSON lacks: refuse them, at any depth."""
+    raise _NotJSON(name)
+
+
+def _finite(text: str) -> float:
+    """A JSON number as a float, refusing one too large for a float, which would read as Infinity."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise _NotJSON(text)
+    return value
+
+
+_DECODER = json.JSONDecoder(object_pairs_hook=_once, parse_constant=_constant, parse_float=_finite)
 
 
 def _read(stream: str) -> tuple[list[dict], int]:
@@ -124,8 +153,9 @@ def _read(stream: str) -> tuple[list[dict], int]:
     one JSON object. A line is the text between two line feeds: a JSON string may hold U+2028 or U+0085
     raw, which `str.splitlines` would split on. Only the spaces and tabs around a line and one carriage
     return at its end are dropped, so text beside an event, two events on one line, JSON of another kind,
-    an object that names a key twice at any depth, and JSON the parser cannot read (nested too deep, or a
-    number too long) each count as such a line."""
+    an object that names a key twice at any depth, NaN, Infinity or -Infinity at any depth (or a number
+    too large for a float), and JSON the parser cannot read (nested too deep, or a number too long) each
+    count as such a line."""
     out, odd = [], 0
     for raw in stream.split("\n"):
         line = (raw[:-1] if raw.endswith("\r") else raw).strip(" \t")
@@ -301,13 +331,31 @@ def _documented(event: dict) -> bool:
 
 
 def _outside(path, folder) -> bool:
-    """Whether `path` is absolute and, once both resolve, lies outside `folder` (the folder itself counts as
-    inside). A path no file system can hold, such as one with a null character, does not."""
+    """Whether `path` is absolute and lies outside `folder` (the folder itself counts as inside). Once both
+    resolve, the path lies inside when its text lies under the folder's, or when the path or any folder above
+    it that exists is the folder by identity (device and inode), so a case alias, a Unicode-normalization
+    alias or a symlinked folder above the folder counts as the folder. The path need not exist. A path no
+    file system can hold, such as one with a null character, does not lie outside."""
     if not (isinstance(path, str) and os.path.isabs(path)):
         return False
     try:
         inner, outer = os.path.realpath(path), os.path.realpath(str(folder))
-        return os.path.commonpath([inner, outer]) != outer
+        if os.path.commonpath([inner, outer]) == outer:
+            return False
+        try:
+            target = os.stat(outer)
+        except OSError:
+            return True  # no folder on disk to compare: the text decides, as it always did
+        while True:
+            try:
+                if os.path.samestat(os.stat(inner), target):
+                    return False
+            except OSError:
+                pass  # not there (yet), or not a folder: look one level up
+            parent = os.path.dirname(inner)
+            if parent == inner:
+                return True
+            inner = parent
     except (ValueError, OSError):
         return False
 
@@ -321,6 +369,54 @@ def _same_folder(a, b) -> bool:
         return os.path.realpath(a) == os.path.realpath(str(b))
     except ValueError:
         return False
+
+
+# The content blocks in which Claude Code records a call to a tool, its own or a server's.
+TOOL_BLOCKS = ("tool_use", "server_tool_use")
+
+
+def _content(event: dict) -> list:
+    """The content blocks of an assistant or user event's message; none when it holds no list."""
+    msg = event.get("message")
+    content = msg.get("content") if isinstance(msg, dict) else None
+    return content if isinstance(content, list) else []
+
+
+def _tool_uses(evs: list[dict]) -> int:
+    """How many tools a Claude Code stream shows at work, each tool-use id once. Affirmative evidence of a
+    tool, in each envelope Claude Code writes it in: a `tool_use` or `server_tool_use` block in an assistant
+    message, a `tool_result` block in a user message, a `tool_progress` event, and a partial `stream_event`
+    whose event starts such a block or whose delta is one. Evidence that names no tool-use id as text counts
+    on its own. Other events, of any type, show no tool."""
+    ids: set[str] = set()
+    alone = 0
+
+    def note(tool_use_id) -> None:
+        nonlocal alone
+        if isinstance(tool_use_id, str):
+            ids.add(tool_use_id)
+        else:
+            alone += 1
+
+    for e in evs:
+        kind = e.get("type")
+        if kind == "assistant":
+            for block in _content(e):
+                if isinstance(block, dict) and block.get("type") in TOOL_BLOCKS:
+                    note(block.get("id"))
+        elif kind == "user":
+            for block in _content(e):
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    note(block.get("tool_use_id"))
+        elif kind == "tool_progress":
+            note(e.get("tool_use_id"))
+        elif kind == "stream_event":
+            inner = e.get("event")
+            for part in ("content_block", "delta"):
+                block = inner.get(part) if isinstance(inner, dict) else None
+                if isinstance(block, dict) and block.get("type") in TOOL_BLOCKS:
+                    note(block.get("id"))
+    return len(ids) + alone
 
 
 def sent_prompt(sent: str | bytes, registered: str | bytes) -> dict:
@@ -367,7 +463,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         # Subfleet passes one inline setting, an environment variable for its own watchdog. Anything
         # else (a hook, a model, a permission) would change what the context can do or see.
         try:
-            setting = json.loads(payload)
+            setting = json.loads(payload, parse_constant=_constant, parse_float=_finite)
         except (ValueError, TypeError, RecursionError):
             setting = None
         env = setting.get("env") if isinstance(setting, dict) else None
@@ -378,7 +474,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             problems.append(f"launch: --settings sets {len(set(env) - CLAUDE_ENV)} environment variable(s) beyond Subfleet's watchdog")
     for payload in args.values.get("--mcp-config", []):
         try:
-            servers = json.loads(payload)
+            servers = json.loads(payload, parse_constant=_constant, parse_float=_finite)
         except (ValueError, TypeError, RecursionError):
             servers = None
         if servers != {"mcpServers": {}}:
@@ -390,11 +486,16 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         problems.append("launch: the working folder is not the sandbox")
     if unread:
         problems.append(f"stream: {unread} line(s) that do not read as one JSON object")
-    inits = [e for e in evs if e.get("type") == "system" and e.get("subtype") == "init"]
+    kinds = [e.get("type") for e in evs]
+    inits = [i for i, e in enumerate(evs) if e.get("type") == "system" and e.get("subtype") == "init"]
     if len(inits) != 1:
         problems.append(f"stream: {len(inits)} init events")
     else:
-        init = inits[0]
+        init = evs[inits[0]]
+        # Other system events may come first (Claude Code writes `ui_invalidate` there); the session's own
+        # events may not.
+        if any(k in ("assistant", "user", "result") for k in kinds[: inits[0]]):
+            problems.append("stream: an assistant, user or result event before init")
         if init.get("model") != CLAUDE_MODEL:
             problems.append(f"stream: init does not name {CLAUDE_MODEL}")
         extra = _beyond(init.get("tools"), CLAUDE_TOOLS)
@@ -406,29 +507,31 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
             problems.append(f"stream: init lists {count} MCP server(s)")  # names stay in the private stream
         if not _same_folder(init.get("cwd"), sandbox):
             problems.append("stream: init's working folder is not the sandbox")
-    pinned_messages, calls = set(), []
+    pinned_messages = set()
     for e in evs:
-        if e.get("type") != "assistant":
-            continue
-        msg = e.get("message")
-        pinned_messages.add(isinstance(msg, dict) and msg.get("model") == CLAUDE_MODEL)
-        content = msg.get("content") if isinstance(msg, dict) else None
-        for block in content if isinstance(content, list) else []:
-            if isinstance(block, dict) and block.get("type") == "tool_use":
-                calls.append(block.get("name"))
+        if e.get("type") == "assistant":
+            msg = e.get("message")
+            pinned_messages.add(isinstance(msg, dict) and msg.get("model") == CLAUDE_MODEL)
     if pinned_messages != {True}:
         problems.append("stream: assistant messages have another model or no model named")
+    calls = _tool_uses(evs)
     if calls:
-        problems.append(f"the context called {len(calls)} tool(s)")
-    results = [e for e in evs if e.get("type") == "result"]
+        problems.append(f"the context called {calls} tool(s)")
+    found = [i for i, k in enumerate(kinds) if k == "result"]
+    result = evs[found[0]] if len(found) == 1 else {}
     final = ""
-    if len(results) != 1 or results[0].get("subtype") != "success" or results[0].get("is_error"):
-        problems.append(f"stream: {len(results)} result events, or the result is not a success")
+    if len(found) != 1 or result.get("subtype") != "success" or result.get("is_error"):
+        problems.append(f"stream: {len(found)} result events, or the result is not a success")
     else:
-        final = results[0].get("result") if isinstance(results[0].get("result"), str) else ""
-        usage = results[0].get("modelUsage")
+        final = result.get("result") if isinstance(result.get("result"), str) else ""
+        usage = result.get("modelUsage")
         if not isinstance(usage, dict) or set(usage) != {CLAUDE_MODEL}:
             problems.append(f"stream: usage does not list only {CLAUDE_MODEL}")
+    turns = result.get("num_turns", 1)
+    if not (isinstance(turns, int) and not isinstance(turns, bool) and turns == 1):
+        problems.append("stream: the result counts a number of turns other than 1")
+    if len(found) == 1 and found[0] != len(evs) - 1:
+        problems.append("stream: the result is not the last event")
     att = _object(fin.get("attestation"), "finalization: the attestation is not a JSON object", problems)
     if att.get("status") != "attested" or att.get("served_model") != CLAUDE_MODEL:
         problems.append(f"finalization: no attestation for {CLAUDE_MODEL}")
@@ -436,7 +539,7 @@ def claude(stream: str, launch: dict, finalization: dict | None, sandbox) -> dic
         "family": "opus",
         "passed": not problems,
         "problems": problems,
-        "tool_calls": len(calls),
+        "tool_calls": calls,
         "model_served": CLAUDE_MODEL if pinned_messages == {True} else None,
         "attested": att.get("status") == "attested",
         "final": final,
@@ -514,8 +617,12 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     strange = sum(not _documented(e) for e in evs)
     if strange:
         problems.append(f"stream: {strange} event(s) of a type Codex does not document or with no item object")
-    if sum(e.get("type") == "thread.started" for e in evs) != 1:
+    kinds = [e.get("type") for e in evs]
+    threads = [i for i, k in enumerate(kinds) if k == "thread.started"]
+    if len(threads) != 1:
         problems.append("stream: not exactly one thread")
+    elif "turn.started" in kinds[: threads[0]]:
+        problems.append("stream: a turn starts before the thread")
     calls = [
         _kind(e["item"])
         for e in evs
@@ -535,6 +642,9 @@ def codex(stream: str, launch: dict, finalization: dict | None, sandbox) -> dict
     final, why = codex_final(evs)
     if why:
         problems.append(f"stream: {why}")
+    completions = [i for i, k in enumerate(kinds) if k == "turn.completed"]
+    if len(completions) == 1 and completions[0] != len(evs) - 1:
+        problems.append("stream: an event follows the turn's completion")
     outcome = _object(fin.get("outcome"), "finalization: the outcome is not a JSON object", problems)
     if outcome.get("cls") != "ok":
         problems.append("finalization: outcome is not ok")

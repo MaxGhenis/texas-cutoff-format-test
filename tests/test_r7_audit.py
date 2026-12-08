@@ -136,7 +136,8 @@ def strip_line(line: str) -> str:
 
 
 def one_object(line: str) -> bool:
-    """An oracle written apart from the audit: after the stripping, the line opens with "{", closes with "}" and parses."""
+    """An oracle written apart from the audit: after the stripping, the line opens with "{", closes with "}" and parses
+    as JSON. Round 8: JSON has no NaN or Infinity, and a number too large for a float reads as Infinity."""
     text = strip_line(line)
     if not (text.startswith("{") and text.endswith("}")):
         return False
@@ -145,8 +146,16 @@ def one_object(line: str) -> bool:
             raise ValueError("a key named twice")
         return dict(items)
 
+    def no_constant(name):
+        raise ValueError(name)
+
+    def finite(number):
+        if float(number) in (float("inf"), float("-inf")):
+            raise ValueError(number)
+        return float(number)
+
     try:
-        return isinstance(json.loads(text, object_pairs_hook=once), dict)
+        return isinstance(json.loads(text, object_pairs_hook=once, parse_constant=no_constant, parse_float=finite), dict)
     except (ValueError, RecursionError):
         return False
 
@@ -227,10 +236,11 @@ def test_the_event_problem_names_no_type():
 
 
 def test_a_claude_event_of_any_type_raises_no_event_problem():
-    """Claude Code's event types change from version to version, so the audit lists none for it."""
+    """Claude Code's event types change from version to version, so the audit lists none for it. Round 8: a
+    `tool_progress` event is tool evidence (tests/test_r8_audit.py), so it left this list."""
     rec = claude_record()
-    rec["events"][1:1] = [{"type": t} for t in ("stream_event", "control_request", "user", "tool_progress",
-                                                "command_lifecycle", "rate_limit_event", "MOCK")]  # fmt: skip
+    rec["events"][1:1] = [{"type": t} for t in ("stream_event", "control_request", "user", "command_lifecycle",
+                                                "rate_limit_event", "MOCK")]  # fmt: skip
     assert problems("claude", rec) == []
 
 
@@ -275,18 +285,23 @@ def message(text) -> dict:
     return {"type": "item.completed", "item": {"type": "agent_message", "text": text}}
 
 
+AFTER = "stream: an event follows the turn's completion"
+
+
 def test_a_message_after_the_turn_is_not_the_answer():
+    """Round 8: the turn's completion must be the stream's last event, so the message now fails the context too."""
     rec = codex_record()
     rec["events"].append(message("MOCK after"))
     out = run("codex", rec)
-    assert out["passed"] and out["final"] == FINAL
+    assert out["problems"] == [AFTER] and out["final"] == FINAL
 
 
-def test_a_blank_message_after_the_turn_does_not_fail_it():
+def test_a_blank_message_after_the_turn_fails_it_only_for_where_it_stands():
+    """The blank message is not the answer, so the answer check passes; round 8 fails it for following the completion."""
     rec = codex_record()
     rec["events"].append(message("  \n"))
     out = run("codex", rec)
-    assert out["passed"] and out["final"] == FINAL
+    assert out["problems"] == [AFTER] and out["final"] == FINAL
 
 
 @pytest.mark.parametrize("at", [0, 1])

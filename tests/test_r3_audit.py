@@ -36,11 +36,13 @@ def test_a_reconnect_notice_before_a_completed_turn_passes():
 
 
 @pytest.mark.parametrize("at", range(6))
-def test_reconnect_notices_anywhere_in_a_completed_turn_pass(at):
+def test_reconnect_notices_anywhere_before_the_turn_completes_pass(at):
+    """Round 8: the turn's completion must be the stream's last event, so notices after it (at 5) fail on that alone."""
     rec = codex_record()
     rec["events"][at:at] = [{"type": "error", "message": f"Reconnecting... {n}/5"} for n in (1, 2, 3)]
     out = run("codex", rec)
-    assert out["passed"] and out["problems"] == [] and out["final"] == FINAL and out["tool_calls"] == 0
+    expected = [] if at < 5 else ["stream: an event follows the turn's completion"]
+    assert out["problems"] == expected and out["final"] == FINAL and out["tool_calls"] == 0
 
 
 @pytest.mark.parametrize("tail, why", [

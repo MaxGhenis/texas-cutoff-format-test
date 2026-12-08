@@ -100,6 +100,7 @@ def test_the_notice_does_not_stand_in_for_a_completed_turn():
 
 
 RETRY_PROBLEM = "stream: {n} error event(s) beyond Codex's reconnecting notice"
+AFTER = "stream: an event follows the turn's completion"
 
 
 def with_events(*messages, at: int = 2) -> dict:
@@ -117,10 +118,11 @@ def with_events(*messages, at: int = 2) -> dict:
     "Reconnecting..." + "x" * 500,
 ])  # fmt: skip
 @pytest.mark.parametrize("at", range(6))
-def test_codexs_reconnecting_notice_fails_nothing_wherever_it_stands(message, at):
+def test_codexs_reconnecting_notice_fails_nothing_wherever_it_stands_before_the_completion(message, at):
     """Measured on real Codex lane streams: 526 of the 2,429 whose turn completed hold a top-level error event,
-    3,864 events in all, and every one is this notice on one line; the longest runs 268 characters."""
-    assert problems(with_events(message, message, at=at)) == []
+    3,864 events in all, and every one is this notice on one line; the longest runs 268 characters. Round 8: the
+    turn's completion must be the stream's last event, so a notice after it (at 5) fails on that alone."""
+    assert problems(with_events(message, message, at=at)) == ([] if at < 5 else [AFTER])
 
 
 @pytest.mark.parametrize("message", [
@@ -143,7 +145,7 @@ def test_codexs_reconnecting_notice_fails_nothing_wherever_it_stands(message, at
 ])  # fmt: skip
 def test_every_other_top_level_error_fails_the_context_though_its_turn_completed(message):
     for at in range(6):
-        assert problems(with_events(message, at=at)) == [RETRY_PROBLEM.format(n=1)]
+        assert problems(with_events(message, at=at)) == [RETRY_PROBLEM.format(n=1)] + ([AFTER] if at == 5 else [])
 
 
 def test_an_error_event_with_no_message_fails_and_each_one_counts():
