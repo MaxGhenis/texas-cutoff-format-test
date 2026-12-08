@@ -10,7 +10,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_dryrun import GOOD, dispatch_one, lane_folder, meta, pass_dry_run, subfleet_id, write_attempt, write_policy
+from test_dryrun import BOUND, GOOD, dispatch_one, lane_folder, meta, pass_dry_run, subfleet_id, write_attempt, write_policy
 
 from cutoff import audit, collect, design, dispatch, dryrun, paths, response, store
 
@@ -21,9 +21,11 @@ POLICY = {"models": {"sol61": {"provider": "codex", "id": "gpt-6.1-sol", "effort
 
 @pytest.fixture
 def subfleet(monkeypatch):
-    """A registration that stands and a Subfleet that accepts every run, naming each job as Subfleet does."""
+    """A registration that stands, Subfleet's policy (`POLICY`), and a Subfleet that accepts every run, naming each job
+    as Subfleet does."""
     monkeypatch.setattr(dispatch, "registration_problems", lambda: [])
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
+    write_policy(POLICY)  # so a dry run sent here is bound (fix run 8, C1)
     sent = []
 
     def fake_run(cmd, **kwargs):
@@ -229,6 +231,7 @@ def test_a_dry_run_job_id_of_the_wrong_json_type_counts_as_a_refusal(monkeypatch
 
 def test_a_deeply_nested_line_of_subfleets_output_reads_as_no_json(monkeypatch):
     """`subfleet run` answers on standard output; a line nested 100,000 deep raised RecursionError out of the tick."""
+    write_policy(POLICY)  # so the dry run is bound and its pass clears the context (fix run 8, C1)
     monkeypatch.setattr(dispatch, "registration_problems", lambda: [])
     monkeypatch.setattr(dispatch, "sandbox_problems", lambda: [])
     out = lambda cmd: DEEP.decode() + "\n" + json.dumps({"job_id": subfleet_id(cmd[cmd.index("-n") + 1])}) + "\n"  # noqa: E731
@@ -388,7 +391,9 @@ def test_a_hold_outlasts_any_change_to_the_launch_until_a_person_sends_the_next(
     m = dryrun.read_meta(family)
     m["attempts"][-1].update(state="passed", finished_at="2026-11-20T12:00:00Z", launch_shape="MOCK-tried")
     dryrun.write_meta(m)
-    assert dryrun.standing(family) == "passed"
+    # Sent while the policy file did not read, the person's dry run is not bound, so its pass clears nothing and the
+    # tick sends a new one (fix run 8, C1).
+    assert dryrun.standing(family) == ("passed" if edit in ("the env rule gains a name", "the model's effort changes") else "due")
 
 
 def test_the_policy_file_flips_between_held_and_held_while_it_is_rewritten(subfleet):
@@ -453,7 +458,8 @@ def test_a_dry_run_sent_without_a_person_never_releases_an_earlier_hold(subfleet
     write_policy(POLICY)
     m = meta("sol", "failed", "failed")
     _edit_env(paths.JOBS.parent / "policy.json")
-    m["attempts"].append({"attempt": 3, "state": "passed", "signature": dryrun.signature("sol"), "launch_shape": "MOCK-tried"})
+    m["attempts"].append({"attempt": 3, "state": "passed", "signature": dryrun.signature("sol"), "launch_shape": "MOCK-tried",
+                          **BOUND})  # fmt: skip
     dryrun.write_meta(m)
     assert dryrun.standing("sol") == "held"
     m["attempts"][-1]["again"] = True
@@ -506,8 +512,7 @@ def _cleared_then_policy_edit(fam, monkeypatch, c1_finished, changed=True):
     pass_dry_run(fam, "2026-11-20T10:00:00Z")
     row, att = dispatch_one(fam, monkeypatch, "2026-11-20T10:30:00Z")
     assert att["dryrun_attempt"] == 1
-    write_policy({"models": {"opus": {"provider": "claude", "id": "claude-opus-5-5", "effort": "max"},
-                             "sol61": {"provider": "codex", "id": "gpt-6.1-sol", "effort": "max"}}})  # fmt: skip
+    _edit_env(paths.JOBS.parent / "policy.json")  # a change the MOCK launch records need not show (fix run 8, C1)
     assert dryrun.standing(fam) == "due"
     pass_dry_run(fam, "2026-11-20T11:00:00Z")
     assert [a["attempt"] for a in dryrun.current(fam)] == [2]
@@ -681,10 +686,10 @@ def test_the_latest_of_two_standing_dry_runs_clears_the_next_context():
     """A person's `--again` after an earlier launch's hold can leave two current passed dry runs; the newer clears."""
     sig = dryrun.signature("opus")
     dryrun.write_meta({"family": "opus", "attempts": [
-        {"attempt": 1, "state": "passed", "signature": sig, "launch_shape": "MOCK-a"},
+        {"attempt": 1, "state": "passed", "signature": sig, "launch_shape": "MOCK-a", **BOUND},
         {"attempt": 2, "state": "failed", "signature": "MOCK-earlier"},
         {"attempt": 3, "state": "failed", "signature": "MOCK-earlier"},
-        {"attempt": 4, "state": "passed", "signature": sig, "launch_shape": "MOCK-a", "again": True},
+        {"attempt": 4, "state": "passed", "signature": sig, "launch_shape": "MOCK-a", "again": True, **BOUND},
     ]})  # fmt: skip
     assert dryrun.standing("opus") == "passed" and dryrun.authorizing("opus")["attempt"] == 4
 
@@ -692,11 +697,12 @@ def test_the_latest_of_two_standing_dry_runs_clears_the_next_context():
 def test_a_passed_dry_run_left_behind_never_clears_a_context_while_another_stands():
     sig = dryrun.signature("opus")
     dryrun.write_meta({"family": "opus", "attempts": [
-        {"attempt": 1, "state": "passed", "signature": sig, "launch_shape": "MOCK-a", "finished_at": "2026-11-20T10:00:00Z"},
+        {"attempt": 1, "state": "passed", "signature": sig, "launch_shape": "MOCK-a", "finished_at": "2026-11-20T10:00:00Z",
+         **BOUND},
         {"attempt": 2, "state": "failed", "signature": "MOCK-earlier"},
         {"attempt": 3, "state": "failed", "signature": "MOCK-earlier"},
         {"attempt": 4, "state": "passed", "signature": sig, "launch_shape": "MOCK-b", "again": True,
-         "finished_at": "2026-11-20T11:00:00Z"},
+         "finished_at": "2026-11-20T11:00:00Z", **BOUND},
     ]})  # fmt: skip
     row = next(r for r in store.design_rows() if r["family"] == "opus")
     store.write_meta({"context": row["context"], "attempts": [

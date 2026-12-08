@@ -14,7 +14,7 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
-from test_dryrun import GOOD, lanes, pass_dry_run, subfleet_id, write_attempt, write_policy  # noqa: F401  (a fixture)
+from test_dryrun import BOUND, GOOD, lanes, pass_dry_run, subfleet_id, write_attempt, write_policy  # noqa: F401  (a fixture)
 from test_r3_dryrun import POLICY
 from test_response import answer, fenced
 
@@ -250,7 +250,7 @@ MISSING = object()
     ],
 )
 def test_a_passed_dry_run_counts_only_when_it_was_sent_the_dry_run_prompt(prompt_sha256, counts):
-    att = {"attempt": 1, "state": "passed", "signature": dryrun.signature("opus"), "launch_shape": "MOCK-tried"}
+    att = {"attempt": 1, "state": "passed", "signature": dryrun.signature("opus"), "launch_shape": "MOCK-tried", **BOUND}
     if prompt_sha256 is not MISSING:
         att["prompt_sha256"] = prompt_sha256
     dryrun.write_meta({"family": "opus", "attempts": [att]})
@@ -262,7 +262,7 @@ def test_a_passed_dry_run_counts_only_when_it_was_sent_the_dry_run_prompt(prompt
 def test_an_earlier_launchs_pass_of_another_prompt_leaves_its_failures_holding(prompt, standing):
     earlier = [{"attempt": k, "state": "failed", "signature": "MOCK-earlier"} for k in (1, 2)]
     earlier.append({"attempt": 3, "state": "passed", "signature": "MOCK-earlier", "prompt_sha256": sha(prompt),
-                    "launch_shape": "MOCK-tried"})  # fmt: skip
+                    "launch_shape": "MOCK-tried", **BOUND})  # fmt: skip
     dryrun.write_meta({"family": "opus", "attempts": earlier})
     assert dryrun.standing("opus") == standing
 
@@ -301,9 +301,9 @@ def test_a_pass_of_another_prompt_left_behind_counts_toward_the_hold_of_its_own_
 
 
 def _hold(monkeypatch, atts):
-    """MOCK: a passed dry run with `behind` set is one a later launch left behind."""
+    """MOCK: a passed dry run with `behind` set is one a later launch left behind; each is bound unless it says not."""
     monkeypatch.setattr(dryrun, "drifted", lambda fam, a: 1 if a.get("state") == "passed" and a.get("behind") else 0)
-    dryrun.write_meta({"family": "opus", "attempts": [dict(a, attempt=k) for k, a in enumerate(atts, 1)]})
+    dryrun.write_meta({"family": "opus", "attempts": [{**BOUND, **a, "attempt": k} for k, a in enumerate(atts, 1)]})
     return dryrun.standing("opus")
 
 
