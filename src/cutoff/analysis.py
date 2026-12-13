@@ -36,9 +36,10 @@ in review (`design_counts`, from the public tables), each table's header is its 
 passed (`table_agreement`), every answer row carries its context's columns of `design/contexts.csv`
 (`rows_off_design`) and a finite value in its question's registered range (`in_range`; a row that does
 not counts for nothing), no context holds more than one passed attempt (`passed_twice`), and the
-replicate rule's record exists, still agrees with the rule on wave 1's rows that count, each in range and
-from its context's first passed attempt (`replicate_record`, `rows_that_count`), and gives the number of
-contexts a share the analysis counts. A `design/replicates.json` that is not UTF-8 with no byte-order
+replicate rule's record exists, still agrees with the rule on wave 1's rows, which pass the checks the rule's
+gate applied before it wrote the record (`replicate_record`, `checked_rows`; rows that fail one leave the
+record unchecked, and that check names why the run is interim), and gives the number of contexts a share the
+analysis counts. A `design/replicates.json` that is not UTF-8 with no byte-order
 mark, does not read as JSON with no NaN or infinity at any depth, or holds no integer "replicates" from 3
 to 6, or anything there that is not a regular file, counts as a missing record (`read_record`,
 `load_record`, which dispatch uses too). `main` reads each file once (`read_tables`), takes every
@@ -144,11 +145,25 @@ def read_table(data: bytes, columns) -> tuple[list[dict], int, bool]:
     return whole, len(rows) - len(whole), True
 
 
+def regular_bytes(path: Path) -> bytes:
+    """The bytes of the regular file at `path`, opened without waiting for a FIFO's writer. A missing file raises
+    `FileNotFoundError`; anything else there that is not a regular file (a folder, a FIFO, a device) raises
+    `OSError` before any byte is read, so no reading of a public table ever blocks."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(f"{Path(path).name} is not a regular file")
+        with open(fd, "rb", closefd=False) as fh:
+            return fh.read()
+    finally:
+        os.close(fd)
+
+
 def answer_table(path=None, data: bytes | None = None) -> tuple[list[dict], int, bool]:
     """Every whole row of `outputs/answers.csv` (or of `data`, its bytes already read), its numbers read;
     how many rows are not whole; and whether its header is `collect.ANSWER_COLUMNS`."""
     if data is None:
-        data = Path(path or paths.OUTPUTS / "answers.csv").read_bytes()
+        data = regular_bytes(Path(path or paths.OUTPUTS / "answers.csv"))
     rows, cut, header = read_table(data, collect.ANSWER_COLUMNS)
     for r in rows:
         r["replicate"], r["wave"], r["value"] = int(r["replicate"]), int(r["wave"]), float(r["value"])
@@ -551,7 +566,7 @@ def _standing_lines(result: dict) -> list[str]:
                        f"running, {d['review']} awaiting the reading)")  # fmt: skip
         if result.get("record_file") == "unreadable":
             why.append("design/replicates.json does not read as the replicate rule's record, so the record counts as missing")
-        elif rr["recorded"] is None or not rr["agree"]:
+        elif rr["recorded"] is None or rr["agree"] is False:
             why.append("the replicate rule's record is missing or disagrees with the rule")
         elif rr["used"] != rr["recorded"]:
             why.append(f"the analysis counts {rr['used']} contexts a share where the replicate rule's record says "
@@ -574,19 +589,27 @@ def _standing_lines(result: dict) -> list[str]:
                        "question's registered range")  # fmt: skip
         if twice := result.get("contexts_passed_twice"):
             why.append(f"{twice} context{'s hold' if twice != 1 else ' holds'} more than one passed attempt")
+        if not why:  # unreachable while every check that leaves the record unchecked names its own reason above
+            why.append("wave 1's rows do not pass the replicate rule's checks, so its record cannot be checked")
         lines += [f"**INTERIM.** {'; '.join(why).capitalize()}. The registered analysis runs once, when no context stays "
                   "open, the answer and attempt tables are whole and agree, and the rule's record stands; nothing below "
                   "is a registered result.", ""]  # fmt: skip
     lines.append(f"The design at {rr['used']} contexts a share: {d['passed']} passed, {d['stopped']} stopped, "
                  f"{d['open']} open.")  # fmt: skip
+    unchecked = "wave 1's rows do not pass the rule's checks, so the rule cannot be applied to them now"
     if result.get("record_file") == "unreadable":
+        now = f"on wave 1's answers the rule gives {rr['rule_now']}" if rr["rule_now"] is not None else unchecked
         rule = ("**design/replicates.json does not read as the replicate rule's record" +
-                (f"; on wave 1's answers the rule gives {rr['rule_now']}.**" if rr["wave_1_finished"] else ", and wave 1 has not finished.**"))  # fmt: skip
+                (f"; {now}.**" if rr["wave_1_finished"] else ", and wave 1 has not finished.**"))  # fmt: skip
     elif rr["recorded"] is None:
+        now = f"on its answers the rule gives {rr['rule_now']}" if rr["rule_now"] is not None else unchecked
         rule = ("The replicate rule has not run: wave 1 has not finished." if not rr["wave_1_finished"] else
-                f"**The replicate rule has no record, though wave 1 has finished; on its answers the rule gives {rr['rule_now']}.**")
+                f"**The replicate rule has no record, though wave 1 has finished; {now}.**")
     elif not rr["wave_1_finished"]:
         rule = f"**The replicate rule's record says {rr['recorded']} (decided {rr['decided_at']}), though wave 1 has not finished.**"
+    elif rr["agree"] is None:
+        rule = (f"**The replicate rule's record says {rr['recorded']} (decided {rr['decided_at']}), but wave 1's rows do "
+                "not pass the rule's checks, so the record cannot be checked against the rule now.**")  # fmt: skip
     elif rr["agree"]:
         rule = f"The replicate rule picked {rr['recorded']} on {rr['decided_at']}, and wave 1's answers still give {rr['rule_now']}."
     else:
@@ -696,10 +719,10 @@ def attempt_table(data: bytes | None = None) -> tuple[dict[str, list[dict]], int
     having one attempt fewer."""
     out: dict = defaultdict(list)
     if data is None:
-        path = paths.OUTPUTS / "attempts.csv"
-        if not path.exists():
+        try:
+            data = regular_bytes(paths.OUTPUTS / "attempts.csv")
+        except FileNotFoundError:
             return {}, 0, True
-        data = path.read_bytes()
     rows, cut, header = read_table(data, collect.ATTEMPT_COLUMNS)
     for row in rows:
         out[row["context"]].append({"attempt": row["attempt"], "state": row["state"]})
@@ -789,7 +812,7 @@ def read_tables() -> dict:
             record, record_file, data[name] = load_record(path)
             continue
         try:
-            data[name] = path.read_bytes()
+            data[name] = regular_bytes(path)
         except FileNotFoundError:
             if name != "attempts":  # the analysis cannot run without the others
                 raise
@@ -856,38 +879,52 @@ def design_counts(r: int, attempts: dict | None = None, contexts: list[dict] | N
     return counts
 
 
-def rows_that_count(answers: list[dict], attempts: dict) -> list[dict]:
-    """The answer rows the replicate rule counts when the analysis recomputes it: each with a value in its
-    question's registered range (`in_range`) and from its context's first attempt that the attempts table
-    (`attempts`, {context: [{attempt, state}]}) marks passed. So a context passed twice counts once, as it
-    did when the rule's gate let its record through, and a row of no passed attempt counts for nothing: a bad
-    value keeps the run interim for its own reason alone, not also for a record that seems to disagree."""
-    first = {}
-    for context, atts in attempts.items():
-        passed = [a["attempt"] for a in atts if a["state"] == "passed"]
-        if passed:
-            first[context] = passed[0]
-    return [row for row in answers if in_range(row) and first.get(row["context"]) == row["attempt"]]
+def checked_rows(tables: dict) -> list[dict] | None:
+    """Wave 1's answer rows from this run's one reading of the public tables (`read_tables`) when they pass the
+    checks the rule's own gate applies before it writes the record (`wave_1_gate`), and None when they fail one:
+    each table under its registered header with every row whole, the answers table holding exactly wave 1's
+    passed answers, each under its context's design columns and with a finite value in its question's
+    registered range, and no wave-1 context passed twice. Only such rows can show whether the record agrees
+    with the rule. Rows that fail a check keep the run interim for that check's own reason."""
+    if any(tables["wrong_header"].values()) or any(tables["wrong_columns"].values()):
+        return None
+    wave1 = [row for row in tables["contexts"] if row["wave"] == 1]
+    ids = {row["context"] for row in wave1}
+    answers = [row for row in tables["answers"] if row["context"] in ids or row["wave"] == 1]
+    attempts = {c: atts for c, atts in tables["attempts"].items() if c in ids}
+    agree = table_agreement(answers, attempts, tables["contexts"])
+    if (agree["attempts_with_wrong_rows"] or agree["rows_without_attempt"] or rows_off_design(answers, tables["contexts"])
+            or not all(in_range(row) for row in answers) or passed_twice(attempts)):  # fmt: skip
+        return None
+    return answers
 
 
 def replicate_record(r: int, tables: dict | None = None) -> dict:
-    """The number of contexts a share this analysis uses, beside what the rule's record says and what
-    the rule gives now on wave 1's rows that count (`rows_that_count`), all from `tables` (`read_tables`).
-    They agree unless someone skipped the rule or edited its record."""
+    """The number of contexts a share this analysis uses, beside what the rule's record says and what the rule
+    gives now on wave 1's rows, all from `tables` (`read_tables`). Once wave 1 has finished, the record is
+    checked only when wave 1's rows pass the gate's checks (`checked_rows`): then `agree` says whether the rule
+    on them gives the record's number, which it does unless someone skipped the rule or edited its record.
+    Otherwise `rule_now` and `agree` are None: the record is unchecked, and the failed check is the run's
+    reason to stay interim."""
     tables = read_tables() if tables is None else tables
     recorded, attempts = tables["record"], tables["attempts"]
     wave1 = [row for row in tables["contexts"] if row["wave"] == 1 and row["replicate"] <= design.R_BASE]
     states = [store.summary({"context": row["context"], "attempts": attempts.get(row["context"], [])})["status"] for row in wave1]
     ran = any(attempts.get(row["context"]) for row in wave1)
     finished = ran and not any(s in ("due", "live", "review") for s in states)
-    now = rule_now(rows_that_count(tables["answers"], attempts))[0] if finished else None
+    rows = checked_rows(tables) if finished else None
+    now = rule_now(rows)[0] if rows is not None else None
+    if not finished:
+        agree = recorded is None
+    else:
+        agree = None if rows is None else (recorded is not None and recorded["replicates"] == now)
     return {
         "used": r,
         "recorded": recorded["replicates"] if recorded else None,
         "decided_at": recorded.get("decided_at") if recorded else None,
         "wave_1_finished": finished,
         "rule_now": now,
-        "agree": (recorded is not None and recorded["replicates"] == now) if finished else recorded is None,
+        "agree": agree,
     }
 
 

@@ -288,10 +288,12 @@ def names_winner(winner, surname: str) -> bool:
     the one kind of wording that the two candidates' rules treat differently: "Rep" or "Rep." before
     Hinojosa's name, outside parentheses and ahead of "Gina" when the wording gives it, gets the verdict the
     wording gets without that word, and its counterpart, "Dem" or "Dem." before Abbott's name, fails, as
-    "Dem. Greg Abbott" does. In two places the seat does not read that way, and the wording fails: joined to
-    the state by a dash, on either side, it is the rival's label ("Rep,-TX Gina Hinojosa", "TX-Rep Gina
-    Hinojosa"); and between "Gov." or "Governor" and "Elect" it leaves "Elect" after a word other than the
-    office ("Gov. Rep. Elect Gina Hinojosa"). "Incumbent" and "Elect" count the same for both. The text may
+    "Dem. Greg Abbott" does. In three places the seat does not read that way: joined to the state by a dash, on
+    either side, it is the rival's label, and the wording fails ("Rep,-TX Gina Hinojosa", "TX-Rep Gina
+    Hinojosa"); doubled beside the state, it passes ("TX Rep-Rep Gina Hinojosa"), though dropping either "Rep"
+    joins the other to the state by the dash, and that wording fails ("TX -Rep Gina Hinojosa"); and
+    between "Gov." or "Governor" and "Elect" it leaves "Elect" after a word other than the office, and the
+    wording fails ("Gov. Rep. Elect Gina Hinojosa"). "Incumbent" and "Elect" count the same for both. The text may
     hold only letters, spaces and . , ( ) ' -, where a hyphen, a non-breaking hyphen or an en dash reads as
     "-", so "Greg Abbott (R-TX)" passes with an en dash, and any other dash fails the text, so it fails with
     an em dash. "Hinojosa?" names no winner, and neither does "Hinojosa did not win". A title after the name

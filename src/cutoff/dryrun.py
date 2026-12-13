@@ -87,7 +87,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import math
 import re
 import shutil
 import uuid
@@ -145,30 +144,12 @@ def prompt_path() -> object:
     return folder() / "prompt.md"
 
 
-def _not_json(token):
-    raise ValueError(f"{token} is not JSON")
-
-
-def _finite(text: str) -> float:
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError("a number too large for a float")
-    return value
-
-
-def _bounded(text: str) -> int:
-    value = int(text)
-    try:
-        float(value)
-    except OverflowError:
-        raise ValueError("an integer too large for a float") from None
-    return value
-
-
 def strict_json(text: str):
-    """JSON as RFC 8259 defines it: NaN, Infinity and -Infinity, and a number too large for a float, raise
-    ValueError at any depth (fix run 8, A3), as does anything else that does not parse."""
-    return json.loads(text, parse_constant=_not_json, parse_float=_finite, parse_int=_bounded)
+    """JSON as RFC 8259 defines it (`collect.loads`): NaN, Infinity and -Infinity, and a number too large for a
+    float, raise ValueError at any depth (fix run 8, A3), as does anything else that does not parse."""
+    from .collect import loads  # collect imports dispatch, which imports this module
+
+    return loads(text)
 
 
 def _attempt_number(value) -> bool:
@@ -322,14 +303,7 @@ def launch_names(family: str, launch, reading) -> bool:
         return False
     if not isinstance(launch, dict) or not isinstance(model, str):
         return False
-    argv = audit._argv(launch)
-    if family == "opus":
-        args = audit._Launch(argv, audit.CLAUDE_BARE, audit.CLAUDE_VALUED | {"--effort"}, 1)
-        models, efforts = args.values.get("--model", []), args.values.get("--effort", [])
-    else:
-        args = audit._Launch(argv, audit.CODEX_BARE, audit.CODEX_VALUED, 2)
-        models = args.values.get("-m", [])
-        efforts = [kv[1] for kv in args.config if len(kv) == 2 and audit._path(kv[0]) == ("model_reasoning_effort",)]
+    models, efforts = audit.launch_model("claude" if family == "opus" else "codex", launch)
     return models == [model] and efforts == ([] if effort is None else [effort])
 
 

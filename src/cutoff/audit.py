@@ -15,9 +15,13 @@ prompt as sent) and checks, by family:
   and it gives the integer 1 as its number of turns (`num_turns`); Subfleet attests it. The audit lists no
   event types for Claude Code, whose types change from version to version. It reads tool use from each
   envelope Claude Code writes it in (`_tool_uses`): a block whose type names a tool use or a tool result,
-  in an assistant or user message or a partial event; a partial delta of a tool's input; a `tool_progress`
-  event; a `control_request`; a permission denial on the result; and an event a tool spawned (one whose
-  `parent_tool_use_id` is not null). It counts each tool-use id once. Events of any other type show no tool.
+  in an assistant or user message or a partial event, or standing alone where a message's content list
+  belongs; a partial delta of a tool's input; a `tool_progress` or `tool_use_summary` event; a
+  `control_request` or `control_cancel_request`; a hook that runs around a tool or asks to allow one
+  (`_TOOL_HOOKS`); an event that names a tool-use id at its top level, or that a tool spawned (one whose
+  `parent_tool_use_id` is not null); a permission denial on the result; a message or result that stops for a
+  tool use; and a usage report that counts server tool uses. It counts each tool-use id once, and a block
+  with no id once, however many input deltas follow it. Events of any other type show no tool.
 - **Sol** (Codex): the launch pins `gpt-6.1-sol` at ultra effort in an ephemeral, read-only session that
   writes its events as JSON (`--json`), with user config, rules, project instructions, memories, web
   search and multi-agent mode off. It holds no argument beyond the ones `CODEX_BARE` and `CODEX_VALUED`
@@ -63,8 +67,9 @@ for the blinded reading the README describes, `prior_key` files its text under i
 context's or a dry run's), and `has_canary` reports whether a text carries the
 sandbox's code word. `collect` and `dryrun` give it the whole stream Subfleet keeps, so the word fails
 a context wherever that stream carries it: its answer or an earlier message. It reads the text with
-compatibility forms decomposed, format characters and combining marks dropped and case folded (`_plain`),
-so a soft hyphen, a zero-width space, a fullwidth letter or an accent does not hide the word. In a raw
+compatibility forms decomposed, every character a reader cannot see and every mark dropped, and case
+folded (`_plain`), so a soft hyphen, a zero-width space, a Hangul filler, a fullwidth letter or an accent
+does not hide the word. A letter of another script that looks like a Latin one stays itself. In a raw
 stream, a JSON escape such as `\\u0071` for `q` still hides a letter, so a caller must scan the decoded
 strings too. Neither provider's stream keeps the model's reasoning text
 as launched, so the check cannot see a word named only there. Every other check in the audit reads
@@ -266,6 +271,19 @@ def launch_shape(launch: dict) -> str | None:
     shape = {"argv": blanked, "cwd": launch.get("cwd"),
              "env_remove": sorted(map(str, env)) if isinstance(env, list) else env}  # fmt: skip
     return hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+
+
+def launch_model(provider: str, launch: dict) -> tuple[list[str], list[str]]:
+    """Every model id and every effort a launch gives, in order, read as the audit reads a launch (`_Launch`):
+    Claude Code's `--model` and `--effort`, Codex's `-m` and its `model_reasoning_effort` setting. `cutoff dryrun`
+    binds a dry run to the model and effort its policy reading names (`dryrun.launch_names`)."""
+    argv = _argv(launch) if isinstance(launch, dict) else []
+    if provider == "claude":
+        args = _Launch(argv, CLAUDE_BARE, CLAUDE_VALUED | {"--effort"}, 1)
+        return args.values.get("--model", []), args.values.get("--effort", [])
+    args = _Launch(argv, CODEX_BARE, CODEX_VALUED, 2)
+    efforts = [kv[1] for kv in args.config if len(kv) == 2 and _path(kv[0]) == ("model_reasoning_effort",)]
+    return args.values.get("-m", []), efforts
 
 
 def _object(value, problem: str, problems: list[str]) -> dict:

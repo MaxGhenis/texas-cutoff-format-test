@@ -25,6 +25,8 @@ ERCOT = "ercot_pause_lifted"
 WAVE_3_UNCHECKED = ("holding wave 3: wave 1 has not finished, or its rows do not pass the replicate rule's checks, so "
                     "design/replicates.json cannot be checked against the rule")  # fmt: skip
 BAD_VALUE = "1 answer row holds a value that is not a finite number in its question's registered range"
+UNCHECKED = ("**The replicate rule's record says 3 (decided MOCK-time), but wave 1's rows do not pass the rule's checks, "
+             "so the record cannot be checked against the rule now.**")
 
 
 class Blocked(Exception):
@@ -85,7 +87,8 @@ BAD = {"NaN": float("nan"), "Infinity": float("inf"), "-Infinity": float("-inf")
 def test_a_bad_wave_1_value_adds_only_its_own_interim_reason(monkeypatch, bad):
     """Verifier (wave 1): a NaN or far-off wave-1 value counted for nothing in the numbers, yet the rule was
     recomputed on every row, gave six, and added "the record is missing or disagrees" beside the value's own
-    reason, while the rows that count give the record's three."""
+    reason. Records-c (wave 3): such rows do not pass the rule's gate, so the record stands unchecked, and the
+    value's own reason is the only one."""
     rows = mock_rows(sd=1.0)
     settled(monkeypatch, rows, record=3)
     i = first_wave_1_ercot(rows)
@@ -93,10 +96,10 @@ def test_a_bad_wave_1_value_adds_only_its_own_interim_reason(monkeypatch, bad):
     assert A.rule_now()[0] != 3  # the rule on every row of the table would disagree with the record
     out, text = run_main()
     rule = out["replicate_rule"]
-    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, 3, True)
+    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, None, None)
     assert out["values_out_of_range"] == 1 and out["complete"] is False
     assert interim(text) == f"**INTERIM.** {BAD_VALUE}. {RUNS_ONCE}"
-    assert "and wave 1's answers still give 3." in text
+    assert UNCHECKED in text
 
 
 def wave_1_grid_r1(rows) -> list[str]:
@@ -115,8 +118,8 @@ def shifted(rows, contexts, attempt: int) -> list[dict]:
 
 
 def test_a_wave_1_context_passed_twice_adds_only_its_own_interim_reason(monkeypatch):
-    """The rule counts one passed attempt per context, the first the attempts table marks passed, as the record
-    did: a second passed attempt's rows keep the run interim for that reason alone."""
+    """A second passed attempt's rows keep the run interim for that reason alone; the record stands unchecked
+    (analysis-c: a context passed twice fails the rule's gate, so neither attempt's rows can check it)."""
     rows = mock_rows(sd=1.0)
     settled(monkeypatch, rows, record=3)
     twice = wave_1_grid_r1(rows)
@@ -126,7 +129,7 @@ def test_a_wave_1_context_passed_twice_adds_only_its_own_interim_reason(monkeypa
     assert A.rule_now()[0] != 3  # with both attempts' rows the rule would disagree with the record
     out, text = run_main()
     rule = out["replicate_rule"]
-    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, 3, True)
+    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, None, None)
     assert out["tables"]["attempts_with_wrong_rows"] == out["tables"]["rows_without_attempt"] == 0
     assert out["contexts_passed_twice"] == 4 and out["complete"] is False
     assert interim(text) == f"**INTERIM.** 4 contexts hold more than one passed attempt. {RUNS_ONCE}"
@@ -134,7 +137,7 @@ def test_a_wave_1_context_passed_twice_adds_only_its_own_interim_reason(monkeypa
 
 def test_a_failed_attempts_wave_1_rows_add_only_the_tables_reason(monkeypatch):
     """Sibling: a failed attempt's rows beside the passed attempt's come from no passed attempt. The tables'
-    disagreement names them; the rule, counting only passed attempts' rows, still agrees with the record."""
+    disagreement names them, and the record stands unchecked (analysis-c)."""
     rows = mock_rows(sd=1.0)
     settled(monkeypatch, rows, record=3)
     retried = wave_1_grid_r1(rows)
@@ -145,7 +148,7 @@ def test_a_failed_attempts_wave_1_rows_add_only_the_tables_reason(monkeypatch):
     assert A.rule_now()[0] != 3
     out, text = run_main()
     rule = out["replicate_rule"]
-    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, 3, True)
+    assert (rule["recorded"], rule["rule_now"], rule["agree"]) == (3, None, None)
     assert out["tables"]["rows_without_attempt"] == len(failed) == len(retried) * len(KEYS) * len(QUESTIONS)
     assert interim(text) == ("**INTERIM.** The answer and attempt tables disagree (0 passed attempts lack their answer rows or "
                              f"repeat one, {len(failed)} answer rows come from no passed attempt). {RUNS_ONCE}")  # fmt: skip
@@ -153,8 +156,8 @@ def test_a_failed_attempts_wave_1_rows_add_only_the_tables_reason(monkeypatch):
 
 @pytest.mark.parametrize("sd", [1.0, 10.0, 20.0])
 def test_the_rows_that_count_keep_the_record_agreeing_on_the_tables_it_came_from(monkeypatch, capsys, sd):
-    """The rows the analysis now counts are exactly those the rule's own gate let through: on unchanged tables the
-    recomputed rule gives the record's number at every spread."""
+    """On the tables the rule's own gate let through, unchanged, the recomputed rule gives the record's number at
+    every spread."""
     wave_1_ready(monkeypatch, sd=sd, record=None)
     assert A.write_replicates() == 0
     capsys.readouterr()

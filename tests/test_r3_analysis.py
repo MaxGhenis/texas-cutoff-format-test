@@ -244,8 +244,9 @@ def test_a_row_with_a_missing_or_extra_column_leaves_the_run_interim(monkeypatch
               f"attempt row{'s' if attempts != 1 else ''} with a missing or extra column)")  # fmt: skip
     assert reason in interim(text).lower() and interim(text).endswith(RUNS_ONCE)
     if cut == "a piece of a row after answers.csv":
-        # Every whole row still stands, so nothing else fails: the cut row alone keeps the run interim.
-        assert out["design"]["open"] == 0 and out["replicate_rule"]["agree"] is True and out["contexts"] == 1248
+        # Every whole row still stands, so nothing else fails: the cut row alone keeps the run interim. It could be
+        # one of wave 1's, so the rule's record stands unchecked while it lasts (analysis-c).
+        assert out["design"]["open"] == 0 and out["replicate_rule"]["agree"] is None and out["contexts"] == 1248
         assert out["tables"] == {"passed_attempts": 1248, "attempts_with_wrong_rows": 0, "rows_without_attempt": 0}
         assert interim(text) == f"**INTERIM.** {reason.capitalize()}. {RUNS_ONCE}"
     elif answers:
@@ -285,19 +286,30 @@ def test_the_interim_sentence_names_the_table_condition_when_only_the_tables_dis
 
 def test_the_interim_sentence_names_every_condition_that_failed(monkeypatch):
     """Contexts still run, the record disagrees with the rule, a passed attempt lacks its rows and a row
-    is cut: the sentence names all four."""
+    is cut: the sentence names all four. Analysis-c: a cut row could be one of wave 1's, so the rule's record
+    stands unchecked while it lasts, and the sentence names the other three; once the row is whole again, it
+    names the record too."""
     rows = in_range(mock_rows(sd=10.0))
     settled(monkeypatch, rows, record=3)
     assert A.rule_now()[0] >= 4
     write_public([r for r in rows if r["context"] not in LATE[:2]], live=LATE[2:])
     append_to("answers.csv", "opus-1.sol")
     out, text = run_main()
-    assert out["complete"] is False
+    assert out["complete"] is False and out["replicate_rule"]["agree"] is None
+    assert interim(text) == (
+        "**INTERIM.** 1 context remains open (0 due, 1 running, 0 awaiting the reading); the answer and attempt tables "
+        "disagree (2 passed attempts lack their answer rows or repeat one, 3 answer rows come from no passed attempt); the "
+        "answer and attempt tables hold cut rows (1 answer row and 0 attempt rows with a missing or extra column). "
+        f"{RUNS_ONCE}"
+    )
+    path = paths.OUTPUTS / "answers.csv"
+    path.write_text("".join(path.read_text().splitlines(keepends=True)[:-1]))  # the cut row goes
+    out, text = run_main()
+    assert out["replicate_rule"]["agree"] is False
     assert interim(text) == (
         "**INTERIM.** 1 context remains open (0 due, 1 running, 0 awaiting the reading); the replicate rule's record is "
         "missing or disagrees with the rule; the answer and attempt tables disagree (2 passed attempts lack their answer "
-        "rows or repeat one, 3 answer rows come from no passed attempt); the answer and attempt tables hold cut rows (1 answer "
-        f"row and 0 attempt rows with a missing or extra column). {RUNS_ONCE}"
+        f"rows or repeat one, 3 answer rows come from no passed attempt). {RUNS_ONCE}"
     )
 
 

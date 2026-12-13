@@ -140,7 +140,8 @@ def test_a_cut_row_of_a_failed_attempt_whose_context_passed_later_keeps_the_run_
     lines[i] = lines[i].rstrip("\n") + ",MOCK-extra\n"
     path.write_text("".join(lines))
     out, text = run_main()
-    assert out["design"]["open"] == 0 and out["replicate_rule"]["agree"] is True and out["rows_off_design"] == 0
+    # A cut row could be one of wave 1's, so the record stands unchecked (analysis-c); the cut row is the one reason.
+    assert out["design"]["open"] == 0 and out["replicate_rule"]["agree"] is None and out["rows_off_design"] == 0
     assert out["tables"] == {"passed_attempts": 1248, "attempts_with_wrong_rows": 0, "rows_without_attempt": 0}
     assert out["rows_with_wrong_columns"] == {"answers": 0, "attempts": 1} and out["complete"] is False
     assert interim(text) == ("**INTERIM.** The answer and attempt tables hold cut rows (0 answer rows and 1 attempt row with a "
