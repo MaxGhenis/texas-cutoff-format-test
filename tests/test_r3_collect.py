@@ -248,9 +248,9 @@ def test_an_earlier_restores_marker_never_vouches_for_a_later_one(monkeypatch, r
     assert calls == [JOB] * 2 and not verified()
 
 
-def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_withdrawn(monkeypatch, registered_prompt):
-    """Fix run 8, records-b (B3 widened): the lane has no start time and its folder no launch record, so it never
-    started and the job is `withdrawn`; this test made it `lost` before."""
+def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_lost(monkeypatch, registered_prompt):
+    """Fix run 8: the lane has no start time and its folder no launch record, so it never started (records-b, B3
+    widened); Subfleet did not cancel the job, so it is `lost` (records-c), as this test had it before records-b."""
     setup_archive([(f"{JOB}/a1", "failed")], tree={"a1": None})  # the lane failed before it launched: an empty folder
 
     def restore(folder, n, kw):
@@ -261,7 +261,7 @@ def test_a_job_with_no_answer_whose_restore_stops_holds_then_is_withdrawn(monkey
     meta = new_meta(registered_prompt)
     assert tick(meta, 2) == [False, False] and meta["attempts"][0]["state"] == "submitted"
     shutil.rmtree(paths.JOBS / JOB)
-    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "withdrawn"
+    assert tick(meta) == [True] and meta["attempts"][0]["state"] == "lost"
     assert calls == [JOB] * 2
 
 

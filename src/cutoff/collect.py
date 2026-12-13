@@ -34,12 +34,15 @@ something that does not read as JSON, cannot start, cannot take the id or times 
 when Subfleet neither shows the job nor keeps rows for it in its archive (`HOLD_UNKNOWN`).
 
 A show record that names no job state (no job row, or a row with no state) holds its attempt with one fixed
-line a tick (`HOLD_NO_STATE`). One validator reads the job and lane rows for both collectors, before either asks
-whether the job finished (`job_row`, `lane_rows`): the job's state is text, and each lane row is an object whose
-state is one of Subfleet's ten lane states and whose id is text or null. A lane row with no start time that names
-no lane, or whose lane folder holds no launch record (`never_started`), stands for a lane that never started, as
-Subfleet ends a lane it never launched: it adds no launch shape, and a job whose rows all never started is
-`withdrawn`. Collection records when it first saw each job finished (`first_seen_finished`).
+line a tick (`HOLD_NO_STATE`). One validator reads the job and lane rows for both collectors, at the same points
+(`job_row`, `lane_rows`): the job row first, whose state is text, then, once the job has finished, the lane rows,
+each an object whose state is one of Subfleet's ten lane states and whose id is text or null. A running job decides
+nothing. Collection records when it first saw each job finished (`first_seen_finished`) before it reads the lane
+rows, so an attempt they fail keeps its dates. A lane row with no start time that names no lane, or whose lane
+folder holds no launch record (`never_started`), stands for a lane that never started, as Subfleet ends a lane it
+never launched: it adds no launch shape. A finished job that no lane answered is `withdrawn` only when Subfleet
+cancelled it and none of its lanes started, and `lost` otherwise (`no_answer`): Subfleet ends a job `failed` when
+it cannot launch a lane, and that counts as a run with no answer.
 
 A job that Subfleet's retention archived counts as restored only against the manifest Subfleet's archive keeps
 beside its rows (`_manifest`): every file, folder and link of the job's tree in that manifest must be back, each
@@ -723,6 +726,21 @@ def never_started(row, job_id) -> bool:
     return False
 
 
+# A job Subfleet ended this way before any lane started it never ran (`no_answer`).
+CANCELLED = frozenset({"cancelled", "canceled"})
+
+
+def no_answer(job_state, lanes: list, job_id: str) -> str:
+    """How a finished job that no lane answered ends: `withdrawn` only when Subfleet cancelled it and no lane row
+    shows a start (`never_started`), and `lost` otherwise. Subfleet ends a job `failed` when it could not launch a
+    lane after its retries (`daemon._unlaunched`), so a lane that can never launch counts as a run with no answer
+    and holds the model after three (`dryrun.MAX_LOST`, `dispatch.PILOT_LOST`), while a job a person or Subfleet
+    cancelled counts toward neither."""
+    if job_state in CANCELLED and all(never_started(a, job_id) for a in lanes):
+        return "withdrawn"
+    return "lost"
+
+
 def job_row(info):
     """The job row of a show record, read the same way for a context and a dry run: the row when it is an object
     whose `state` is text; None when the record names no job state (no job row, or a row with no state), which
@@ -784,23 +802,22 @@ def collect_attempt(row: dict, meta: dict, att: dict) -> bool:
         return False
     if job is False:
         return _malformed(att)
+    if job["state"] not in FINISHED:
+        return False  # a running job decides nothing, even while a lane row does not read
+    # Dated before the lane rows are read, so an attempt they fail still dates its job (B5).
+    att["job_state"], att["finished_at"] = job["state"], timestamp(job.get("finished_at"))
+    att.setdefault("first_seen_finished", store.now())  # written once: `dryrun.launched_otherwise` reads it
     folder = store.contexts_dir() / meta["context"] / f"a{att['attempt']}"
-    lanes = lane_rows(info, job_id)  # checked before the job's state, as `dryrun._job` checks them
-    if lanes is None:  # rows that do not read show a launch no dry run tried, finished or not
+    lanes = lane_rows(info, job_id)  # read at the same point as `dryrun.collect` reads them
+    if lanes is None:  # rows that do not read show a launch no dry run tried
         shapes = lane_launches(info, folder, job_id)
         att["lane_launch_shapes"] = shapes if UNREADABLE in shapes else [*shapes, UNREADABLE]
         return _malformed(att)
-    if job["state"] not in FINISHED:
-        return False
-    att["job_state"], att["finished_at"] = job["state"], timestamp(job.get("finished_at"))
-    att.setdefault("first_seen_finished", store.now())  # written once: `dryrun.launched_otherwise` reads it
     # Every lane that started, answered or not, shows its launch to the dry run that cleared the attempt.
     att["lane_launch_shapes"] = lane_launches(info, folder, job_id)
     done = [a for a in lanes if a.get("state") == "succeeded"]
     if not done:
-        # A job that ended before any lane started it (cancelled or expired in the queue, or every lane ended
-        # before Subfleet launched it) never ran.
-        att["state"] = "lost" if any(not never_started(a, job_id) for a in lanes) else "withdrawn"
+        att["state"] = no_answer(job["state"], lanes, job_id)
         return True
     src = lane_folder(job_id, done[-1]["attempt_id"])
     folder.mkdir(parents=True, exist_ok=True)

@@ -283,12 +283,13 @@ def test_nothing_subfleet_supplies_reaches_the_public_dry_run_record_unchecked(m
     assert dryrun.main(family="opus", show=lambda job_id: shown) == 0
     att = dryrun.read_meta("opus")["attempts"][0]
     passed = state == "passed"
-    assert (att["state"], att.get("job_state"), att.get("finished_at")) == (state, "succeeded" if passed else None, None)
+    # Records-c: the failed dry run still dates its job, as its lane rows are read once the job has finished.
+    assert (att["state"], att.get("job_state"), att.get("finished_at")) == (state, "succeeded", None)
     assert passed or att["problems"] == [dryrun.JOB_RECORD]
     public = (paths.OUTPUTS / "dryrun.json").read_text()
     assert "ACCT" not in public and "MOCK" not in public and "20261207" not in public
     shown_att = json.loads(public)["opus"]["attempts"][0]
-    assert (shown_att["job_state"], shown_att["finished_at"]) == ("succeeded" if passed else None, None)
+    assert (shown_att["job_state"], shown_att["finished_at"]) == ("succeeded", None)
     assert shown_att["model_served"] == (audit.CLAUDE_MODEL if passed else None)
 
 

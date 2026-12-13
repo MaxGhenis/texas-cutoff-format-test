@@ -843,6 +843,7 @@ def test_a_context_launched_otherwise_holds_its_model_until_a_new_dry_run_passes
     for fam in ("opus", "sol"):
         dryrun.write_meta({"family": fam, "attempts": [{
             "attempt": 1, "state": "passed", "signature": dryrun.signature(fam), "finished_at": "2026-11-20T10:00:00Z",
+            "policy": dryrun.provider_policy(fam) or {"MOCK": 1}, "bound": True,  # fix run 8, C1: bound passes
             "launch_shape": audit.launch_shape(launch) if fam == "opus" else "MOCK-sol-shape"}]})  # fmt: skip
     assert dryrun.passed("opus") and dryrun.passed("sol")
     launch["env_remove"] = ["MOCK_NEW_VARIABLE"]  # Subfleet now scrubs another variable

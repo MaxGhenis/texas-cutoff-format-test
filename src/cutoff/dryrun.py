@@ -670,22 +670,6 @@ def flagged_texts() -> dict[str, str]:
     return out
 
 
-def _job(info, job_id) -> tuple[dict | None, list[dict]] | None:
-    """Subfleet's job row and lane attempt rows from `show`, read by the validator a context's collection uses
-    (`collect.job_row`, `collect.lane_rows`), before anything asks whether the job finished: None when either has
-    the wrong form, so no path is built from another job's name; a job of None when the record names no job
-    state, which holds the dry run."""
-    from .collect import job_row, lane_rows
-
-    job = job_row(info)
-    if job is False:
-        return None
-    if job is None:
-        return None, []
-    lanes = lane_rows(info, job_id)
-    return None if lanes is None else (job, lanes)
-
-
 def _gather(family: str, att: dict, lanes: list[dict], stale: bool) -> None:
     """Copy the answering lane's records into the private store and judge them. The dry run stays bound (`bound`)
     only when that lane's launch record shows the model and effort its policy reading names (`launch_names`), so a
@@ -719,7 +703,7 @@ def collect(family: str, show) -> bool:
     """Bring the family's submitted dry run, and any in review, up to date. Returns whether anything
     changed. A record that Subfleet or the provider wrote in a form the judge cannot read fails its dry
     run with a fixed problem, so it never stops the tick."""
-    from .collect import FINISHED, HOLD_NO_STATE, _named, never_started
+    from .collect import FINISHED, HOLD_NO_STATE, _named, job_row, lane_rows, no_answer
 
     meta = read_meta(family)
     changed = False
@@ -734,12 +718,14 @@ def collect(family: str, show) -> bool:
         info = show(att["job_id"])
         if info is None:
             continue
-        rows = _job(info, att["job_id"])
-        if rows is None:
+        # Read by the validator a context's collection uses (`collect.job_row`, `collect.lane_rows`), at the
+        # same points: the job row first, the lane rows once the job has finished, so no path is built from
+        # another job's name and a dry run whose lane rows do not read still dates its job.
+        job = job_row(info)
+        if job is False:
             att.update(state="failed", problems=[JOB_RECORD])
             changed = True
             continue
-        job, lanes = rows
         if job is None:
             print(HOLD_NO_STATE.format(_named(att["job_id"])))
             continue
@@ -748,8 +734,12 @@ def collect(family: str, show) -> bool:
         att["job_state"], att["finished_at"] = job["state"], finish_time(job.get("finished_at"))
         att.setdefault("first_seen_finished", store.now())  # written once
         changed = True
+        lanes = lane_rows(info, att["job_id"])
+        if lanes is None:
+            att.update(state="failed", problems=[JOB_RECORD])
+            continue
         if not any(a.get("state") == "succeeded" for a in lanes):
-            att["state"] = "lost" if any(not never_started(a, att["job_id"]) for a in lanes) else "withdrawn"
+            att["state"] = no_answer(job["state"], lanes, att["job_id"])
             continue
         try:
             _gather(family, att, lanes, stale)

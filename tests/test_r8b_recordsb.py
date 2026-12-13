@@ -85,18 +85,20 @@ def test_a_lane_with_no_start_time_whose_folder_holds_a_launch_record_counts_as_
     assert done["state"] == "lost" and done["lane_launch_shapes"] == ([own] if readable else [collect.UNREADABLE])
 
 
+@pytest.mark.parametrize("job_state, state", [("failed", "lost"), ("cancelled", "withdrawn")])
 @pytest.mark.parametrize("row", [
     {"attempt_id": None, "state": "running"},
     {"attempt_id": None, "state": "failed"},
     {"state": "lost"},
     {"attempt_id": None, "state": "interrupted", "started_at": None},
 ])  # fmt: skip
-def test_a_row_that_names_no_lane_and_keeps_no_start_time_never_started(monkeypatch, registered_prompt, row):
-    """B3 widened: with no lane named there is no folder to look in, and no start time, so no lane started. Wave 1
-    made these `lost` with an unreadable launch."""
-    study, dry = both(monkeypatch, registered_prompt, {"job": {"state": "failed"}, "attempts": [row]})
-    assert study["state"] == "withdrawn" and study["lane_launch_shapes"] == []
-    assert dry["state"] == "withdrawn"
+def test_a_row_that_names_no_lane_and_keeps_no_start_time_never_started(monkeypatch, registered_prompt, row, job_state, state):
+    """B3 widened: with no lane named there is no folder to look in, and no start time, so no lane started and the
+    row adds no launch. Wave 1 made these `lost` with an unreadable launch. Records-c: the job is `withdrawn` only
+    when Subfleet cancelled it; a job Subfleet ended `failed` with no lane launched is `lost`."""
+    study, dry = both(monkeypatch, registered_prompt, {"job": {"state": job_state}, "attempts": [row]})
+    assert study["state"] == state and study["lane_launch_shapes"] == []
+    assert dry["state"] == state
 
 
 @pytest.mark.parametrize("aid", ["../outside/a1", "20261114-000000-other/a1", f"{JOB}/b1"])
@@ -129,26 +131,35 @@ def test_a_lane_that_started_and_left_no_launch_record_is_still_lost(monkeypatch
     assert study["state"] == "lost" and study["lane_launch_shapes"] == [] and dry["state"] == "lost"
 
 
-# ------------------------------------------------------- B4. lane rows checked before the job's state
+# ------------------------------------------- B4 (records-c). lane rows read once the job has finished
 
 
-@pytest.mark.parametrize("lane", [
-    {"attempt_id": f"{JOB}/a1", "state": "MOCK"},  # the verifier's replay: the study waited, the dry run failed
-    {"attempt_id": 1, "state": "running"},
-    {"attempt_id": f"{JOB}/a1", "state": ["running"]},
-])  # fmt: skip
-def test_a_running_job_with_a_malformed_lane_row_fails_in_both_collectors_at_once(monkeypatch, registered_prompt, lane):
-    study, dry = both(monkeypatch, registered_prompt, {"job": {"state": "running"}, "attempts": [lane]})
+BAD_LANES = [
+    [{"attempt_id": f"{JOB}/a1", "state": "MOCK"}],  # wave 1's replay: the study waited, the dry run failed
+    [{"attempt_id": 1, "state": "running"}],
+    [{"attempt_id": f"{JOB}/a1", "state": ["running"]}],
+    {"a1": {}},  # the lane rows as a whole, not one row
+]
+
+
+@pytest.mark.parametrize("lanes_", BAD_LANES)
+def test_a_running_job_whose_lane_rows_do_not_read_waits_in_both_collectors(monkeypatch, registered_prompt, lanes_):
+    """Records-c amends wave 2's B4: both collectors read the lane rows at the same point, once the job has
+    finished, so a running job decides nothing in either."""
+    study, dry = both(monkeypatch, registered_prompt, {"job": {"state": "running"}, "attempts": lanes_})
+    assert study["state"] == "submitted" and dry["state"] == "submitted"
+    assert "first_seen_finished" not in study and "first_seen_finished" not in dry
+
+
+@pytest.mark.parametrize("lanes_", BAD_LANES)
+def test_a_finished_job_whose_lane_rows_do_not_read_fails_in_both_collectors_and_keeps_its_dates(monkeypatch, registered_prompt, lanes_):
+    info = {"job": {"state": "failed", "finished_at": "2026-11-20T11:30:00Z"}, "attempts": lanes_}
+    study, dry = both(monkeypatch, registered_prompt, info)
     assert study["state"] == "failed" and study["problems"] == [collect.MALFORMED]
-    assert study["lane_launch_shapes"] == [collect.UNREADABLE]  # as wave 1 recorded for an ended job's rows
+    assert study["lane_launch_shapes"][-1] == collect.UNREADABLE  # as wave 1 recorded for an ended job's rows
     assert dry["state"] == "failed" and dry["problems"] == [dryrun.JOB_RECORD]
-
-
-def test_running_jobs_lane_rows_of_the_wrong_type_fail_in_both_collectors_at_once(monkeypatch, registered_prompt):
-    """Sibling: the lane rows as a whole, not one row."""
-    study, dry = both(monkeypatch, registered_prompt, {"job": {"state": "running"}, "attempts": {"a1": {}}})
-    assert study["state"] == "failed" and study["problems"] == [collect.MALFORMED]
-    assert dry["state"] == "failed" and dry["problems"] == [dryrun.JOB_RECORD]
+    for att in (study, dry):
+        assert att["job_state"] == "failed" and att["finished_at"] == "2026-11-20T11:30:00Z" and att["first_seen_finished"]
 
 
 def test_a_running_job_with_well_formed_lane_rows_waits_in_both_collectors(monkeypatch, registered_prompt):
