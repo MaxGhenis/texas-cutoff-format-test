@@ -325,12 +325,22 @@ def test_an_init_whose_tools_read_as_a_set_keeps_its_verdict(tools, beyond):
     assert problems("claude", rec) == expected
 
 
-@pytest.mark.parametrize("content", [5, True, 1.5, "MOCK", {"type": "tool_use", "name": "Read"}, None])
+@pytest.mark.parametrize("content", [5, True, 1.5, "MOCK", {"type": "text", "text": "MOCK"}, None])
 def test_a_message_whose_content_is_no_list_holds_no_tool_call(content):
     rec = claude_record()
     rec["events"].insert(1, {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": content}})
     out = run("claude", rec)
     assert out["passed"] and out["problems"] == [] and out["tool_calls"] == 0
+
+
+def test_a_lone_tool_block_in_place_of_the_content_list_counts():
+    """Fix run 8, audit-c: a tool block written as one object, not a list, is still a tool (this test's sibling
+    above pinned it as none while it guarded the values that raised)."""
+    rec = claude_record()
+    block = {"type": "tool_use", "name": "Read"}
+    rec["events"].insert(1, {"type": "assistant", "message": {"id": MESSAGE_ID, "model": audit.CLAUDE_MODEL, "content": block}})
+    out = run("claude", rec)
+    assert out["problems"] == ["the context called 1 tool(s)"] and out["tool_calls"] == 1
 
 
 @pytest.mark.parametrize("name", [None, 5, ["MOCK"], {"MOCK": 1}])
