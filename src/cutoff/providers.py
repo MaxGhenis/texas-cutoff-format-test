@@ -4,10 +4,11 @@ A request holds the prompt as its one user message, the model, the effort and an
 system prompt and no tools, so the prompt is everything we give the model. `read_*` turn a provider's result
 line into one plain record:
 
-    {"context", "state", "text", "problem", "served", "input", "output", "reasoning"}
+    {"context", "state", "text", "problem", "served", "input", "output", "reasoning", "cached", "written"}
 
 where `state` is "answer" when the model finished a reply, "cut" when it stopped early (the output limit or a
-refusal), and "none" when the provider returned no reply (an error, an expiry or a cancellation).
+refusal), and "none" when the provider returned no reply (an error, an expiry or a cancellation). The last five
+count tokens, `cached` and `written` being parts of `input`. They are None when a reply came without them.
 """
 
 from __future__ import annotations
@@ -19,8 +20,16 @@ import os
 from .design import MAX_OUTPUT_TOKENS, MODELS
 
 
-def cost(model: str, input_tokens: float, output_tokens: float) -> float:
-    return (input_tokens * MODELS[model]["input"] + output_tokens * MODELS[model]["output"]) / 1e6
+TOKENS = ("input", "output", "reasoning", "cached", "written")
+
+
+class Incomplete(Exception):
+    """A download that holds fewer replies than the provider says it made."""
+
+
+def cost(model: str, input: float, output: float, cached: float = 0, written: float = 0) -> float:
+    m = MODELS[model]
+    return ((input - cached - written) * m["input"] + cached * m["cached"] + written * m["written"] + output * m["output"]) / 1e6
 
 
 def request(model: str, context: str, prompt: str) -> dict:
@@ -46,17 +55,9 @@ def request(model: str, context: str, prompt: str) -> dict:
     return {"custom_id": context, "method": "POST", "url": "/v1/responses", "body": body}
 
 
-def record(context, state, text="", problem="", served="", tokens=(0, 0, 0)) -> dict:
-    return {
-        "context": context,
-        "state": state,
-        "text": text,
-        "problem": problem,
-        "served": served,
-        "input": tokens[0],
-        "output": tokens[1],
-        "reasoning": tokens[2],
-    }
+def record(context, state, text="", problem="", served="", tokens=(0, 0, 0, 0, 0)) -> dict:
+    said = {"context": context, "state": state, "text": text, "problem": problem, "served": served}
+    return said | dict(zip(TOKENS, tokens))
 
 
 def read_anthropic(line: dict) -> dict:
@@ -65,11 +66,9 @@ def read_anthropic(line: dict) -> dict:
         return record(cid, "none", problem=f"the provider returned no reply ({result['type']})")
     msg = result["message"]
     u = msg["usage"]
-    tokens = (
-        u["input_tokens"] + (u.get("cache_creation_input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0),
-        u["output_tokens"],
-        (u.get("output_tokens_details") or {}).get("thinking_tokens") or 0,
-    )
+    cached, written = u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
+    thinking = (u.get("output_tokens_details") or {}).get("thinking_tokens") or 0
+    tokens = (u["input_tokens"] + cached + written, u["output_tokens"], thinking, cached, written)
     text = "".join(b["text"] for b in msg["content"] if b["type"] == "text")
     if msg["stop_reason"] != "end_turn":
         return record(cid, "cut", text, f"the reply stopped early ({msg['stop_reason']})", msg["model"], tokens)
@@ -79,14 +78,15 @@ def read_anthropic(line: dict) -> dict:
 def read_openai(line: dict) -> dict:
     cid, response = line["custom_id"], line.get("response") or {}
     body = response.get("body") or {}
+    u = body.get("usage")
+    if u:
+        read, made = u.get("input_tokens_details") or {}, u.get("output_tokens_details") or {}
+        tokens = (u["input_tokens"], u["output_tokens"], made.get("reasoning_tokens") or 0)
+        tokens += (read.get("cached_tokens") or 0, read.get("cache_write_tokens") or 0)
     if response.get("status_code") != 200 or body.get("status") not in ("completed", "incomplete"):
-        return record(cid, "none", problem="the provider returned no reply (error)")
-    u = body.get("usage") or {}
-    tokens = (
-        u.get("input_tokens", 0),
-        u.get("output_tokens", 0),
-        (u.get("output_tokens_details") or {}).get("reasoning_tokens", 0),
-    )
+        return record(cid, "none", problem="the provider returned no reply (error)", tokens=tokens if u else (0,) * 5)
+    if not u:
+        tokens = (None,) * 5
     messages = [m for m in body["output"] if m["type"] == "message" and m.get("phase") != "commentary"]
     parts = [p for m in messages for p in m["content"]]
     text = "".join(p["text"] for p in parts if p["type"] == "output_text")
@@ -96,6 +96,12 @@ def read_openai(line: dict) -> dict:
     if any(p["type"] == "refusal" for p in parts):
         return record(cid, "cut", text, "the reply stopped early (refusal)", body["model"], tokens)
     return record(cid, "answer", text, "", body["model"], tokens)
+
+
+def whole(lines: list[dict], replies: int, made: int) -> list[dict]:
+    if replies != made:
+        raise Incomplete(f"the download holds {replies} replies and the provider says it made {made}; collect again")
+    return lines
 
 
 class Anthropic:
@@ -115,9 +121,11 @@ class Anthropic:
 
     def fetch(self, batch: str) -> list[dict] | None:
         """Every result line once the batch has ended, or None while it runs."""
-        if self.client.messages.batches.retrieve(batch).processing_status != "ended":
+        b = self.client.messages.batches.retrieve(batch)
+        if b.processing_status != "ended":
             return None
-        return [r.model_dump(mode="json") for r in self.client.messages.batches.results(batch)]
+        out = [r.model_dump(mode="json") for r in self.client.messages.batches.results(batch)]
+        return whole(out, sum(x["result"]["type"] == "succeeded" for x in out), b.request_counts.succeeded)
 
 
 class OpenAI:
@@ -144,11 +152,12 @@ class OpenAI:
             return None
         for e in (b.errors.data or []) if b.errors else []:
             print(f"{batch}: {e.code}")
-        out = []
-        for fid in (b.output_file_id, b.error_file_id):
-            if fid:
-                out += [json.loads(x) for x in self.client.files.content(fid).text.splitlines() if x.strip()]
-        return out
+        # Split on the newline alone: a reply's text can hold other characters that `splitlines` breaks at.
+        replies, errors = (
+            [json.loads(x) for x in self.client.files.content(fid).text.split("\n") if x.strip()] if fid else []
+            for fid in (b.output_file_id, b.error_file_id)
+        )
+        return whole(replies + errors, len(replies), b.request_counts.completed)
 
 
 READ = {"anthropic": read_anthropic, "openai": read_openai}

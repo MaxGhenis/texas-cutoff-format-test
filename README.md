@@ -57,7 +57,7 @@ A Sol file holds its run's main thread only. Put through the same four steps on 
 
 An answer passes when the named model served it, it finished, and it gives a number for every question at every share its prompt asked for: a probability from 0 to 1, or Talarico quantiles that never decrease and stay within 30% to 70% ([`src/cutoff/answer.py`](src/cutoff/answer.py)). We take the answer from the last fenced block that holds `"nodes"`, or, when no block does, from the text between the first `{` and the last `}`. If the JSON does not parse, we drop trailing commas and try once more. An object that names a key twice fails the answer. An extra key is ignored, and missing reasoning or sources fail nothing. The named model served the reply when the provider reports that model's id, alone or with a date after it. These rules are the same in both arms.
 
-A context goes out again until one answer passes or three fail. A reply that stops at the output limit, or a refusal, is a failed answer. When the provider returns no reply, the attempt counts as neither.
+A context goes out again until one answer passes or three fail. A reply that stops at the output limit, a refusal, and a finished reply with no text in it are all failed answers. When the provider returns no reply, the attempt counts as neither.
 
 Both briefs ask a model that knows of any vote count to say so in its notes, and otherwise to write "none". An answer passes whatever its notes say. Once every context is closed, and before the analysis runs, somebody reads each note that says anything else and lists the answers whose model says it knew a vote count or a result. If there are any, we report how many, and we report the analysis again without them beside the main one, which keeps them.
 
@@ -110,7 +110,7 @@ These figures assume that no file is missing, that replicates, models, files, a 
 
 ## Files
 
-The evidence files, the prompts and the models' full replies quote news text, so they stay in a private folder outside this repository (`CUTOFF_PRIVATE`). This repository holds the hashes of the evidence files and prompts. Once answers come back, it also holds every passed answer's numbers (`outputs/answers.csv`) and every attempt (`outputs/attempts.csv`).
+The evidence files, the prompts and the models' full replies quote news text, so they stay in a private folder outside this repository (`CUTOFF_PRIVATE`). This repository holds the hashes of the evidence files and prompts. Once answers come back, it also holds every batch sent (`outputs/batches.csv`), every attempt (`outputs/attempts.csv`) and every passed answer's numbers (`outputs/answers.csv`).
 
 The Sol files need private session logs. To rebuild the ten Opus files and their prompts and check each hash, clone the [Texas repository](https://github.com/MaxGhenis/texas-governor-data-center-forecasts) to `~/texas-governor-data-center-forecasts` (or point `CUTOFF_PUBLIC_TEXAS` at it) and run:
 
@@ -126,7 +126,7 @@ uv sync --extra dev
 .venv/bin/pytest -n 4
 ```
 
-`cutoff send`, `cutoff collect` and `cutoff analyze` run the study, and the first two need `uv sync --extra run`. `cutoff send` refuses while any registered file differs from the stamped list. It sends only what fits under a dollar cap at the batch prices in `design.py`, even if every byte of a prompt were a token and every reply ran to its limit. `cutoff notes` prints the notes once every context is closed.
+`cutoff send`, `cutoff collect` and `cutoff analyze` run the study, and the first two need `uv sync --extra run`. `cutoff send` refuses while any registered file differs from the stamped list. It sends only what fits under a dollar cap at the batch prices in `design.py`, even if every byte of a prompt were a token and every reply ran to its limit. A collected reply then counts at the cost of the tokens it used, or at that highest cost when the provider reports none. `cutoff notes` prints the notes once every context is closed.
 
 ## Registration
 

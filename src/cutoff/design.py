@@ -23,15 +23,18 @@ REPLICATES = 2
 MAX_FAILED = 3  # a context stops after this many failed answers
 # The research runs' two models, and each one's successor on 2027-01-01, at the API efforts closest to what the
 # research runs used: Claude Code's default for Opus 5.5 is `medium`, and Codex's "ultra", which adds sub-agents,
-# has no counterpart in the API, whose highest level is `max`. `family` matches the evidence files' labels. OpenAI's input price is its cache-write rate, the dearest one a prompt's tokens can meet; we ask
-# Anthropic for no caching. Prices are dollars per million tokens through the batch APIs, half the standard price, read on
-# 2027-01-01: https://platform.claude.com/docs/en/about-claude/pricing and
-# https://developers.openai.com/api/docs/pricing
+# has no counterpart in the API, whose highest level is `max`. `family` matches the evidence files' labels.
+# Prices are dollars per million tokens through the batch APIs, half the standard price, read on 2027-01-01:
+# https://platform.claude.com/docs/en/about-claude/pricing and https://developers.openai.com/api/docs/pricing
+# OpenAI caches prompts unasked: tokens read from a cache cost `cached`, and tokens written to one `written`. We
+# ask Anthropic for no caching.
+SOL = {"input": 1.0, "cached": 0.05, "written": 1.25, "output": 5.0}
+OPUS = {"input": 2.0, "cached": 2.0, "written": 2.0, "output": 10.0}
 MODELS = {
-    "opus55": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium", "input": 2.0, "output": 10.0},
-    "sol61": {"family": "sol", "provider": "openai", "id": "gpt-6.1-sol", "effort": "max", "input": 1.25, "output": 5.0},
-    "opus56": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-6", "effort": "medium", "input": 2.0, "output": 10.0},
-    "sol62": {"family": "sol", "provider": "openai", "id": "gpt-6.2-sol", "effort": "max", "input": 1.25, "output": 5.0},
+    "opus55": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium", **OPUS},
+    "sol61": {"family": "sol", "provider": "openai", "id": "gpt-6.1-sol", "effort": "max", **SOL},
+    "opus56": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-6", "effort": "medium", **OPUS},
+    "sol62": {"family": "sol", "provider": "openai", "id": "gpt-6.2-sol", "effort": "max", **SOL},
 }
 PAIRS = {"research": ("opus55", "sol61"), "current": ("opus56", "sol62")}
 MAX_OUTPUT_TOKENS = 64_000

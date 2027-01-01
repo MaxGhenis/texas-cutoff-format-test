@@ -25,14 +25,15 @@ def fenced(obj) -> str:
     return "MOCK preface\n```json\n" + json.dumps(obj, indent=1) + "\n```"
 
 
-def reply(model: str, context: str, text: str, state="answer", served=None, tokens=(1000, 200, 50)) -> dict:
-    """A MOCK result line in the model's provider's own form."""
+def reply(model: str, context: str, text: str, state="answer", served=None, tokens=(1000, 200, 50, 0, 0)) -> dict:
+    """A MOCK result line in the model's provider's own form. `tokens` follows `providers.TOKENS`."""
+    total, made, thought, cached, written = tokens
     served = served or design.MODELS[model]["id"]
     if design.MODELS[model]["provider"] == "anthropic":
         if state == "none":
             return {"custom_id": context, "result": {"type": "expired"}}
-        usage = {"input_tokens": tokens[0], "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,
-                 "output_tokens": tokens[1], "output_tokens_details": {"thinking_tokens": tokens[2]}}  # fmt: skip
+        usage = {"input_tokens": total - cached - written, "cache_creation_input_tokens": written or None, "cache_read_input_tokens": cached,
+                 "output_tokens": made, "output_tokens_details": {"thinking_tokens": thought}}  # fmt: skip
         message = {"model": served, "stop_reason": "end_turn" if state == "answer" else "max_tokens", "usage": usage,
                    "content": [{"type": "thinking", "thinking": ""}, {"type": "text", "text": text}]}  # fmt: skip
         return {"custom_id": context, "result": {"type": "succeeded", "message": message}}
@@ -44,7 +45,8 @@ def reply(model: str, context: str, text: str, state="answer", served=None, toke
         "incomplete_details": None if state == "answer" else {"reason": "max_output_tokens"},
         "output": [{"type": "reasoning", "summary": []},
                    {"type": "message", "content": [{"type": "output_text", "text": text}]}],
-        "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1], "output_tokens_details": {"reasoning_tokens": tokens[2]}},
+        "usage": {"input_tokens": total, "input_tokens_details": {"cached_tokens": cached, "cache_write_tokens": written},
+                  "output_tokens": made, "output_tokens_details": {"reasoning_tokens": thought}},
     }  # fmt: skip
     return {"custom_id": context, "response": {"status_code": 200, "body": body}, "error": None}
 
@@ -53,7 +55,7 @@ class API:
     """A MOCK provider. `script(context) -> (state, text)` says how each context comes back."""
 
     def __init__(self, model, script=None, org="MOCK-org"):
-        self.model, self.org, self.sent, self.ended, self.tokens = model, org, {}, True, (1000, 200, 50)
+        self.model, self.org, self.sent, self.ended, self.tokens = model, org, {}, True, (1000, 200, 50, 0, 0)
         self.script = script or (lambda c: ("answer", fenced(answer(keys_of(c)))))
 
     def organization(self):
