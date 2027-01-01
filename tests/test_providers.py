@@ -57,13 +57,12 @@ def test_openai_uploads_a_batch_file_and_sends_once_with_no_retry():
     assert batch == ("batch", 0, {"input_file_id": "MOCK-file", "endpoint": "/v1/responses", "completion_window": "24h"})
 
 
-def test_anthropic_collects_an_ended_batch_whole():
+def test_anthropic_returns_an_ended_batch_with_the_providers_own_counts():
     results = [reply("opus55", "MOCK-1", "MOCK"), reply("opus55", "MOCK-2", "", "none")]
-    fetch = lambda status, succeeded: adapter(ANTHROPIC, Client(NS(processing_status=status, request_counts=NS(succeeded=succeeded)), results)).fetch("MOCK")  # noqa: E731
-    assert fetch("in_progress", 1) is None and fetch("canceling", 1) is None
-    assert fetch("ended", 1) == results
-    with pytest.raises(providers.Incomplete, match="holds 1 replies and the provider says it made 2"):
-        fetch("ended", 2)
+    counts = NS(succeeded=2, errored=3, expired=4, canceled=5)
+    fetch = lambda status: adapter(ANTHROPIC, Client(NS(processing_status=status, request_counts=counts), results)).fetch("MOCK")  # noqa: E731
+    assert fetch("in_progress") is None and fetch("canceling") is None
+    assert fetch("ended") == {"lines": results, "facts": {"ran": True, "made": 2, "replies": 1, "failed": 12, "errors": 1, "usage": None}}
 
 
 @pytest.mark.parametrize("status", ["validating", "in_progress", "finalizing", "cancelling"])
@@ -72,38 +71,91 @@ def test_openai_waits_for_a_running_batch(status):
 
 
 @pytest.mark.parametrize("status", ["completed", "expired", "cancelled"])
-def test_openai_collects_replies_and_errors_from_a_batch_that_has_stopped(status):
+def test_openai_returns_replies_and_errors_from_a_batch_that_has_stopped(status):
     good = {**reply("sol61", "MOCK-1", "MOCK"), "note": "a\u2028b\x85c"}
     bad = {"custom_id": "MOCK-2", "response": None, "error": {"code": "batch_expired", "message": "MOCK"}}
     files = {"out": json.dumps(good, ensure_ascii=False) + "\n", "err": json.dumps(bad) + "\n"}
+    usage = {"input_tokens": 7, "output_tokens": 8}
 
-    def fetch(made, out="out", err="err"):
-        batch = NS(status=status, errors=None, output_file_id=out, error_file_id=err, request_counts=NS(completed=made))
+    def fetch(out="out", err="err", usage=None):
+        batch = NS(status=status, errors=None, output_file_id=out, error_file_id=err, request_counts=NS(completed=3, failed=4), usage=usage)
         return adapter(OPENAI, Client(batch, files=files)).fetch("MOCK")
 
-    assert fetch(1) == [good, bad] and fetch(1, err=None) == [good] and fetch(0, out=None) == [bad]
-    for made, out in ((2, "out"), (1, None)):
-        with pytest.raises(providers.Incomplete):
-            fetch(made, out)
+    facts = {"ran": True, "made": 3, "replies": 1, "failed": 4, "errors": 1, "usage": None}
+    assert fetch() == {"facts": facts, "lines": [good, bad]}
+    assert fetch(err=None) == {"facts": facts | {"errors": 0}, "lines": [good]}
+    assert fetch(out=None) == {"facts": facts | {"replies": 0}, "lines": [bad]}
+    assert fetch(usage=NS(model_dump=lambda mode: usage))["facts"]["usage"] == usage
 
 
-def test_a_batch_that_fails_its_check_says_why(capsys):
-    batch = NS(status="failed", errors=NS(data=[NS(code="MOCK_code")]), output_file_id=None, error_file_id=None, request_counts=NS(completed=0))
-    assert adapter(OPENAI, Client(batch)).fetch("MOCK") == []
-    assert "MOCK_code" in capsys.readouterr().out
+def test_a_batch_that_openai_refuses_says_why_and_never_ran(capsys):
+    batch = NS(status="failed", errors=NS(data=[NS(code="MOCK_code")]), output_file_id=None, error_file_id=None, request_counts=NS(completed=0, failed=0), usage=None)
+    got = adapter(OPENAI, Client(batch)).fetch("MOCK")
+    assert got["lines"] == [] and got["facts"]["ran"] is False and "MOCK_code" in capsys.readouterr().out
+
+
+OK = {"status_code": 200, "body": {"status": "completed"}}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        {},
+        {"error": None, "response": None},
+        {"error": "MOCK", "response": None},
+        {"error": {}, "response": None},
+        {"response": {}},
+        {"response": {"body": {"status": "completed"}}},
+        {"response": {**OK, "status_code": None}},
+        {"response": {**OK, "status_code": 302}},
+        {"response": {**OK, "body": {"status": "queued"}}},
+        {"response": {**OK, "body": {}}},
+        {"response": OK},
+    ],
+)
+def test_an_openai_line_that_says_nothing_clear_is_an_error_and_never_a_free_attempt(line):
+    with pytest.raises(providers.UNREADABLE):
+        providers.read_openai({"custom_id": "MOCK", **line})
+
+
+@pytest.mark.parametrize("result", [None, {}, {"type": "MOCK"}, {"type": "succeeded"}, {"type": "succeeded", "message": {}}])
+def test_an_anthropic_line_that_says_nothing_clear_is_an_error_and_never_a_free_attempt(result):
+    with pytest.raises(providers.UNREADABLE):
+        providers.read_anthropic({"custom_id": "MOCK", "result": result})
+
+
+def test_an_openai_error_is_free_unless_it_reports_tokens():
+    line = {"custom_id": "MOCK", "response": {"status_code": 500, "body": {"error": {"code": "MOCK"}}}, "error": None}
+    got = providers.read_openai(line)
+    assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [0] * 5
+    line["response"]["body"]["usage"] = {"input_tokens": 5, "output_tokens": 6}
+    got = providers.read_openai(line)
+    assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [5, 6, 0, 0, 5]  # untold writes at the dearest rate
+
+
+@pytest.mark.parametrize("status", ["failed", "cancelled"])
+def test_a_response_that_broke_off_may_be_billed(status):
+    line = reply("sol61", "MOCK", "", tokens=(900, 80, 70, 0, 900))
+    line["response"]["body"]["status"] = status
+    got = providers.read_openai(line)
+    assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [900, 80, 70, 0, 900]
+    line["response"]["body"]["usage"] = None
+    got = providers.read_openai(line)
+    assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [None] * 5
+
+
+def test_an_anthropic_reply_without_token_counts_keeps_its_answer():
+    line = reply("opus55", "MOCK", "MOCK")
+    for usage in (None, {}, {"input_tokens": None, "output_tokens": 5}, {"input_tokens": 5}):
+        line["result"]["message"]["usage"] = usage
+        got = providers.read_anthropic(line)
+        assert (got["state"], got["text"]) == ("answer", "MOCK") and [got[k] for k in providers.TOKENS] == [None] * 5
 
 
 @pytest.mark.parametrize("kind", ["errored", "expired", "canceled"])
 def test_anthropic_requests_that_never_ran_are_no_reply_and_free(kind):
     got = providers.read_anthropic({"custom_id": "MOCK", "result": {"type": kind}})
     assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [0] * 5
-
-
-def test_a_failed_openai_response_keeps_the_tokens_it_reports():
-    line = reply("sol61", "MOCK", "", tokens=(900, 80, 70, 0, 900))
-    line["response"]["body"]["status"] = "failed"
-    got = providers.read_openai(line)
-    assert got["state"] == "none" and [got[k] for k in providers.TOKENS] == [900, 80, 70, 0, 900]
 
 
 @pytest.mark.parametrize("model", design.MODELS)
