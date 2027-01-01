@@ -346,7 +346,7 @@ def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_
     assert batches.notes() == {knew: "MOCK note", other: "MOCK note"}
     with pytest.raises(A.NotReady, match="2 answers left a note"):
         A.run()
-    raw = next((paths.PRIVATE / "raw").glob("MOCK-opus56-*.jsonl"))
+    raw = next(p for p in (paths.PRIVATE / "raw").iterdir() if "MOCK note" in p.read_text())
     kept = raw.read_text()
     for act in (lambda: raw.unlink(), lambda: raw.write_text(kept.replace("MOCK note", "none")), lambda: (paths.PRIVATE / "batches.jsonl").rename(paths.PRIVATE / "MOCK")):
         raw.write_text(kept)
