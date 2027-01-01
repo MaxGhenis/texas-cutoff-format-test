@@ -28,7 +28,7 @@ def fenced(obj) -> str:
 def reply(model: str, context: str, text: str, state="answer", served=None, tokens=(1000, 200, 50)) -> dict:
     """A MOCK result line in the model's provider's own form."""
     served = served or design.MODELS[model]["id"]
-    if model == "opus":
+    if design.MODELS[model]["provider"] == "anthropic":
         if state == "none":
             return {"custom_id": context, "result": {"type": "expired"}}
         usage = {"input_tokens": tokens[0], "cache_creation_input_tokens": None, "cache_read_input_tokens": 0,

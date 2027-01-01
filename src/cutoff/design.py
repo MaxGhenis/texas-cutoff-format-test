@@ -1,11 +1,11 @@
 """The registered design: which contexts run, on which models, and how precise the answer should be.
 
-A context is one prompt sent once to one model. Each of the 16 evidence files goes to both models twice
+A context is one prompt sent once to one model. Each of the 16 evidence files goes to four models twice
 in each arm: 2 grid contexts, each answering all six shares, and 2 alone contexts for each share. That
-makes 14 contexts a file and model, and 448 in all.
+makes 14 contexts a file and model, 224 a model and 896 in all.
 
 The first batch holds every context of one file, drawn by the seed: 14 a model. It shows what an answer
-costs and whether answers parse before the other 420 go out. Its answers count like any others.
+costs and whether answers parse before a model's other 210 go out. Its answers count like any others.
 """
 
 from __future__ import annotations
@@ -22,14 +22,19 @@ from .prompts import cell_key, prompt_id, variants
 SEED = 20270101
 REPLICATES = 2
 MAX_FAILED = 3  # a context stops after this many failed answers
-# The research runs' models, at the efforts those runs used. Opus 5.5 ran at Claude Code's default, which is
-# `medium`. Sol ran at Codex's "ultra", which is the API's `max` plus delegation to sub-agents; a prompt with
-# no tools has nothing to delegate.
+# The research runs' two models, and each one's successor on 2027-01-01, at the efforts the research runs used.
+# Opus 5.5 ran at Claude Code's default, which is `medium`. Sol ran at Codex's "ultra", which is the API's `max`
+# plus delegation to sub-agents; a prompt with no tools has nothing to delegate. `family` matches the evidence
+# files' labels. Prices are dollars per million tokens through the batch APIs, half the standard price, read on
+# 2027-01-01: https://platform.claude.com/docs/en/about-claude/pricing and
+# https://developers.openai.com/api/docs/pricing
 MODELS = {
-    "opus": {"provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium"},
-    "sol": {"provider": "openai", "id": "gpt-6.1-sol", "effort": "max"},
+    "opus55": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium", "input": 2.0, "output": 10.0},
+    "sol61": {"family": "sol", "provider": "openai", "id": "gpt-6.1-sol", "effort": "max", "input": 1.0, "output": 5.0},
+    "opus56": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-6", "effort": "medium", "input": 2.0, "output": 10.0},
+    "sol62": {"family": "sol", "provider": "openai", "id": "gpt-6.2-sol", "effort": "max", "input": 1.0, "output": 5.0},
 }
-FAMILIES = tuple(MODELS)
+PAIRS = {"research": ("opus55", "sol61"), "current": ("opus56", "sol62")}
 MAX_OUTPUT_TOKENS = 64_000
 PRIMARY = ("ercot_pause_lifted", "special_session_data_centers")
 MARGIN = 5.0  # points, on each primary question
@@ -61,7 +66,7 @@ def context_rows() -> list[dict]:
             "batch": "first" if f == first else "rest",
         }
         for f in sources.LABELS
-        for model in FAMILIES
+        for model in MODELS
         for arm, cell in variants()
         for k in range(1, REPLICATES + 1)
     ]
@@ -69,10 +74,10 @@ def context_rows() -> list[dict]:
 
 
 def planned_se(spread: float, replicates: int = REPLICATES, n_files: int = N_FILES) -> float:
-    """The standard error of a pooled difference when answers vary by `spread` points within a share, a
+    """The standard error of a pair's pooled difference when answers vary by `spread` points within a share, a
     grid context's six answers vary independently, and the true difference is the same in every file."""
     per_model = 2 * SUM_W2 * spread**2 / replicates  # alone plus grid
-    return math.sqrt(per_model / len(MODELS) / n_files)
+    return math.sqrt(per_model / 2 / n_files)  # two models
 
 
 def required_se(n_files: int = N_FILES) -> float:

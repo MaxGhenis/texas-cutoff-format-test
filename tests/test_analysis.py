@@ -25,7 +25,7 @@ def made(step, noise=0.0, seed=0, drop=()):
     data = defaultdict(lambda: defaultdict(list))
     for q in QUESTIONS:
         for f in sources.LABELS:
-            for m in design.FAMILIES:
+            for m in design.MODELS:
                 for arm in ("grid", "alone"):
                     if (f, m, arm) in drop:
                         continue
@@ -36,22 +36,36 @@ def made(step, noise=0.0, seed=0, drop=()):
     return data
 
 
+def gap(got, q, pair="research"):
+    return got[q]["pairs"][pair]["gap"]
+
+
 def test_the_analysis_recovers_known_jumps():
-    size = {("grid", "opus"): 20, ("grid", "sol"): 10, ("alone", "opus"): 12, ("alone", "sol"): 8}
-    got = A.analyze(made(lambda q, f, m, a: size[a, m]), REFERENCE)
+    size = {"grid": {"opus55": 20, "sol61": 10, "opus56": 30, "sol62": 10}, "alone": {"opus55": 12, "sol61": 8, "opus56": 29, "sol62": 13}}
+    got = A.analyze(made(lambda q, f, m, a: size[a][m]), REFERENCE)
     for q in design.PRIMARY:
-        both = got[q]["both models"]
-        assert [both[a]["mean"] for a in ("grid", "alone", "alone minus grid")] == pytest.approx([15, 10, -5])
-        assert got[q]["opus"]["alone minus grid"]["mean"] == pytest.approx(-8)
-        assert got[q]["sol"]["alone minus grid"]["mean"] == pytest.approx(-2)
-        assert both["alone minus grid"]["n"] == 16
+        want = {"research": (15, 10, -5), "current": (20, 21, 1)}
+        for pair, numbers in want.items():
+            assert [got[q]["pairs"][pair][k]["mean"] for k in ("grid", "alone", "gap")] == pytest.approx(numbers)
+            assert gap(got, q, pair)["n"] == 16
+        assert {m: round(r["gap"]["mean"], 6) for m, r in got[q]["models"].items()} == {"opus55": -8, "sol61": -2, "opus56": -1, "sol62": 3}
+        assert got[q]["current minus research"]["mean"] == pytest.approx(6)
 
 
-@pytest.mark.parametrize("gap, noise, want", [(0, 2, "equivalent"), (-12, 2, "different"), (-2, 1, "different, by less than the margin"), (-3, 14, "unresolved")])
-def test_verdicts(gap, noise, want):
-    got = A.analyze(made(lambda q, f, m, a: 15 + gap * (a == "alone"), noise), REFERENCE)
-    assert {got[q]["both models"]["alone minus grid"]["verdict"] for q in design.PRIMARY} == {want}
-    assert "verdict" not in got["senate_dem_share"]["both models"]["alone minus grid"]
+@pytest.mark.parametrize("size, noise, want", [(0, 2, "equivalent"), (-12, 2, "different"), (-2, 1, "different, by less than the margin"), (-3, 14, "unresolved")])
+def test_verdicts(size, noise, want):
+    for pair, models in design.PAIRS.items():  # the other pair's gap is far off, and must not matter
+        got = A.analyze(made(lambda q, f, m, a: 15 + (size if m in models else 40) * (a == "alone"), noise), REFERENCE)
+        assert {gap(got, q, pair)["verdict"] for q in design.PRIMARY} == {want}
+        assert "verdict" not in gap(got, "senate_dem_share", pair)
+
+
+def test_holm_runs_within_each_pair():
+    got = A.analyze(made(lambda q, f, m, a: 10 - 1.2 * (a == "alone"), 3, seed=5), REFERENCE)
+    for pair in design.PAIRS:
+        for test in ("p_zero", "p_equivalence"):
+            low, high = sorted(gap(got, q, pair)[test] for q in design.PRIMARY)
+            assert sorted(gap(got, q, pair)[f"{test}_holm"] for q in design.PRIMARY) == pytest.approx([min(1, 2 * low), max(min(1, 2 * low), high)])
 
 
 def test_the_verdict_follows_the_two_adjusted_p_values():
@@ -80,27 +94,33 @@ def test_holm_by_hand():
     assert A.holm({"a": 0.8, "b": 0.9}) == {"a": 1.0, "b": 1.0}
 
 
-def test_a_file_missing_an_arm_on_one_model_leaves_the_pooled_sample_only():
-    got = A.analyze(made(lambda *a: 10, noise=1, drop={("opus-2", "sol", "alone")}), REFERENCE)
-    q = design.PRIMARY[0]
-    assert [got[q][g]["alone minus grid"]["n"] for g in ("both models", "opus", "sol")] == [15, 16, 15]
+def test_a_file_missing_an_arm_on_one_model_leaves_every_comparison_that_needs_it():
+    got = A.analyze(made(lambda *a: 10, noise=1, drop={("opus-2", "sol61", "alone")}), REFERENCE)
+    r = got[design.PRIMARY[0]]
+    assert {p: r["pairs"][p]["gap"]["n"] for p in design.PAIRS} == {"research": 15, "current": 16}
+    assert {m: r["models"][m]["gap"]["n"] for m in design.MODELS} == {"opus55": 16, "sol61": 15, "opus56": 16, "sol62": 16}
+    assert r["current minus research"]["n"] == 15
+    for c in (*r["pairs"].values(), *r["models"].values()):  # the table's two jumps and their gap share their files
+        assert c["alone"]["n"] == c["grid"]["n"] == c["gap"]["n"]
+        assert c["alone"]["mean"] - c["grid"]["mean"] == pytest.approx(c["gap"]["mean"])
 
 
 def test_a_share_with_no_answer_leaves_no_jump():
     data = made(lambda *a: 10)
-    data["ercot_pause_lifted", "sol-1", "sol", "alone"]["dem_47.0"].clear()
+    data["ercot_pause_lifted", "sol-1", "sol61", "alone"]["dem_47.0"].clear()
     jumps = A.signed_jumps(data)
-    assert ("ercot_pause_lifted", "sol-1", "sol", "alone") not in jumps and len(jumps) == 3 * 16 * 2 * 2 - 1
+    assert ("ercot_pause_lifted", "sol-1", "sol61", "alone") not in jumps and len(jumps) == 3 * 16 * 4 * 2 - 1
 
 
 def test_carry_over_compares_each_runs_own_file_and_model():
     def same_as_research(q, f, m, a):
         run = REFERENCE["runs"].get(f)
-        return run["questions"][q]["signed"] + 2 if run and run["family"] == m and a == "grid" else 99
+        return run["questions"][q]["signed"] + 2 if run and run["family"] == design.MODELS[m]["family"] and a == "grid" else 99
 
     got = A.analyze(made(same_as_research), REFERENCE)
     for q in QUESTIONS:
-        for m in design.FAMILIES:
+        assert set(got[q]["carry-over"]) == set(design.PAIRS["research"])
+        for m in design.PAIRS["research"]:
             d = got[q]["carry-over"][m]
             assert d["n"] == 6 and d["mean"] == pytest.approx(2)
             assert d.get("holds") == (True if q in design.PRIMARY else None)
@@ -125,27 +145,28 @@ def test_the_whole_path_from_reply_to_report(monkeypatch):
     text = A.run()
     got = json.loads((paths.OUTPUTS / "results.json").read_text())["results"]
     for q in design.PRIMARY:
-        assert got[q]["both models"]["grid"]["mean"] == pytest.approx(20)
-        assert got[q]["both models"]["alone"]["mean"] == pytest.approx(10)
-        assert got[q]["both models"]["alone minus grid"]["verdict"] == "different"
-    assert got["senate_dem_share"]["both models"]["grid"]["mean"] == pytest.approx(0, abs=1e-9)
-    assert "| both models | 16 | +20.0 | +10.0 | -10.0 | -10.0 to -10.0 |" in text
-    assert "| opus | alone | 192 | 192 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
+        for pair in design.PAIRS:
+            assert [got[q]["pairs"][pair][k]["mean"] for k in ("grid", "alone")] == pytest.approx([20, 10])
+            assert gap(got, q, pair)["verdict"] == "different"
+    assert got["senate_dem_share"]["pairs"]["research"]["grid"]["mean"] == pytest.approx(0, abs=1e-9)
+    assert text.count("| research pair | 16 | +20.0 | +10.0 | -10.0 | -10.0 to -10.0 |") == 2
+    assert text.count("Verdict for the current pair: **different**") == 2
+    assert "| opus56 | alone | 192 | 192 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
 
 
 def test_the_analysis_waits_for_every_context(monkeypatch):
     monkeypatch.setattr(batches, "check_registration", lambda: None)
-    with pytest.raises(A.NotReady, match="448 contexts are still open"):
+    with pytest.raises(A.NotReady, match="896 contexts are still open"):
         A.run()
     assert not (paths.OUTPUTS / "results.md").exists()
 
 
 def test_a_context_that_failed_three_times_is_missing_and_not_blocking(monkeypatch):
-    bad = "sol-3_opus_alone_495_r1"
+    bad = "sol-3_opus55_alone_495_r1"
     run_study(monkeypatch, lambda c: ("answer", "MOCK" if c == bad else fenced(answer(keys_of(c)))))
     data = A.load()
-    assert len(data["ercot_pause_lifted", "sol-3", "opus", "alone"]["dem_49.5"]) == 1
-    assert "| opus | alone | 192 | 191 | 3 | 0 |" in A.run()
+    assert len(data["ercot_pause_lifted", "sol-3", "opus55", "alone"]["dem_49.5"]) == 1
+    assert "| opus55 | alone | 192 | 191 | 3 | 0 |" in A.run()
 
 
 def test_tables_that_disagree_stop_the_analysis(monkeypatch):

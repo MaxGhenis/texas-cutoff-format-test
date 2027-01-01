@@ -16,7 +16,7 @@ def main(argv=None) -> int:
     sub.add_parser("status", help="how many answers have passed, and what they cost")
     s = sub.add_parser("send", help="send a model's next contexts as one batch")
     s.add_argument("model", choices=MODELS)
-    s.add_argument("--cap", type=float, required=True, help="dollars this model may cost in all")
+    s.add_argument("--cap", type=float, required=True, help="dollars all of this study may cost on the model's provider")
     s.add_argument("--organization", required=True, help="the organization the API key must belong to")
     s.add_argument("--limit", type=int, help="send at most this many")
     c = sub.add_parser("collect", help="collect a model's finished batches")

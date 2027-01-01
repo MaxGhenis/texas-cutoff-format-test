@@ -18,13 +18,9 @@ import os
 
 from .design import MAX_OUTPUT_TOKENS, MODELS
 
-# Dollars per million tokens through the batch APIs, half the standard price, read on 2027-01-01:
-# https://platform.claude.com/docs/en/about-claude/pricing and https://developers.openai.com/api/docs/pricing
-PRICE = {"opus": {"input": 2.0, "output": 10.0}, "sol": {"input": 1.0, "output": 5.0}}
-
 
 def cost(model: str, input_tokens: float, output_tokens: float) -> float:
-    return (input_tokens * PRICE[model]["input"] + output_tokens * PRICE[model]["output"]) / 1e6
+    return (input_tokens * MODELS[model]["input"] + output_tokens * MODELS[model]["output"]) / 1e6
 
 
 def request(model: str, context: str, prompt: str) -> dict:
@@ -153,7 +149,7 @@ class OpenAI:
         return out
 
 
-READ = {"opus": read_anthropic, "sol": read_openai}
+READ = {"anthropic": read_anthropic, "openai": read_openai}
 
 
 def client(model: str):

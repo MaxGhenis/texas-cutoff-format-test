@@ -174,11 +174,15 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
     chosen = choose(model, limit)
     if not chosen:
         return f"{model}: nothing to send"
-    pending = [c for b in waiting() if b["model"] == model for c in b["contexts"]]
-    design = contexts()
-    total = spent(model) + estimate(model, [design[c] for c in pending]) + estimate(model, chosen)
+    provider, design = MODELS[model]["provider"], contexts()
+    total = estimate(model, chosen) + sum(spent(m) for m in MODELS if MODELS[m]["provider"] == provider)
+    total += sum(
+        estimate(b["model"], [design[c] for c in b["contexts"]])
+        for b in waiting()
+        if MODELS[b["model"]]["provider"] == provider
+    )
     if total > cap:
-        raise SystemExit(f"{model}: ${total:.2f} in all would pass the ${cap:.2f} cap")
+        raise SystemExit(f"{provider}: ${total:.2f} in all would pass the ${cap:.2f} cap")
     digests = {r["prompt"]: r["sha256"] for r in _rows(paths.DESIGN / "prompts.csv")}
     lines = [
         providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen
@@ -192,7 +196,7 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
     _log({"send": n, "model": model, "at": now, "contexts": [c["context"] for c in chosen]})
     batch = api.send(lines)
     _log({"send": n, "batch": batch})
-    return f"{model}: sent {len(chosen)} contexts; about ${total:.2f} of ${cap:.2f} in all"
+    return f"{model}: sent {len(chosen)} contexts; {provider} comes to about ${total:.2f} of ${cap:.2f}"
 
 
 def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
@@ -232,7 +236,7 @@ def rebuild() -> None:
     for b in sent():
         if b["batch"] is None or not _raw(b["batch"]).exists():
             continue
-        read = providers.READ[b["model"]]
+        read = providers.READ[MODELS[b["model"]]["provider"]]
         records = [read(json.loads(x)) for x in _raw(b["batch"]).read_text().splitlines()]
         by_context = {r["context"]: r for r in records}
         if len(by_context) != len(records) or not set(by_context) <= set(b["contexts"]):

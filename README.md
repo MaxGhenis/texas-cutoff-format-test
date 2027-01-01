@@ -2,7 +2,7 @@
 
 On 3 November 2026, before Texas polls closed, research runs by Claude Opus 5.5 and GPT-6.1 Sol forecast what Texas would do about data centers under six results of the governor's race ([the Texas repository](https://github.com/MaxGhenis/texas-governor-data-center-forecasts)). Each run answered in one conversation at six shares of the two-party vote for Gina Hinojosa, the Democrat, from 44% to 56%. As her share crosses 50%, the models cut their chance that ERCOT, Texas's main grid operator, resumes approving new data center loads by mid-2027: by 21.9 points for Opus and 8.3 for Sol, averaged over the six accepted runs of each. They raise their chance of a special session on data centers by 14.1 and 18.2 points. We compute each of these figures, a jump at 50%, by fitting a line to a model's forecasts on each side of 50% and taking the gap between the two lines there.
 
-People who forecast several treatments side by side predict larger effects than people who each forecast one ([Imas, Jung, Saccardo and Vosgerau 2022](https://www.nber.org/papers/w30611)). If language models do the same, asking for all six shares at once could inflate the jump. People who judge one option alone, though, give less weight to a quantity they find hard to judge in isolation ([Hsee, Loewenstein, Blount and Bazerman 1999](https://www.cmu.edu/dietrich/sds/docs/loewenstein/PrefRevJoint.pdf)), and half a point of vote share may be one. So we ask the same models the same questions both ways and compare the jumps.
+People who forecast several treatments side by side predict larger effects than people who each forecast one ([Imas, Jung, Saccardo and Vosgerau 2022](https://www.nber.org/papers/w30611)). If language models do the same, asking for all six shares at once could inflate the jump. People who judge one option alone, though, give less weight to a quantity they find hard to judge in isolation ([Hsee, Loewenstein, Blount and Bazerman 1999](https://www.cmu.edu/dietrich/sds/docs/loewenstein/PrefRevJoint.pdf)), and half a point of vote share may be one. So we ask the same models the same questions both ways and compare the jumps. We do it twice: with the two models that made the research runs, and with each one's successor, to see whether the answer holds for current models.
 
 We fixed the design, the prompts and the analysis, and stamped them with OpenTimestamps, before the first prompt went out.
 
@@ -19,11 +19,20 @@ The questions:
 - `special_session_data_centers` (primary): the chance that the governor calls a special session that takes up data centers by 31 December 2027.
 - `senate_dem_share` (placebo): five quantiles of James Talarico's share of the two-party vote for US Senate on the same ballot. It can climb with Hinojosa's share, but the governor's result cannot cause it, so it should not jump at 50%.
 
-There are 16 evidence files. Each goes to both models, twice in each arm at each share: 2 grid contexts and 12 alone contexts a file and model, 448 in all ([`design/contexts.csv`](design/contexts.csv)).
+There are 16 evidence files. Each goes to four models, twice in each arm at each share: 2 grid contexts and 12 alone contexts a file and model, 224 a model and 896 in all ([`design/contexts.csv`](design/contexts.csv)).
 
 ### Models
 
-We ask the two models that made the research runs, at the efforts those runs used. Claude Opus 5.5 (`claude-opus-5-5`) runs at `medium`, the default in Claude Code, which the Opus runs used. GPT-6.1 Sol (`gpt-6.1-sol`) runs at `max`. The Sol runs used Codex's `ultra`, which Codex describes as "maximum reasoning with automatic task delegation"; the API offers no `ultra`, and a prompt with no tools has nothing to delegate.
+| Pair | Model | Effort | Stated knowledge cutoff |
+|---|---|---|---|
+| Research | Claude Opus 5.5 (`claude-opus-5-5`) | `medium` | [June 2026](https://platform.claude.com/docs/en/models/opus-5-5/overview) |
+| Research | GPT-6.1 Sol (`gpt-6.1-sol`) | `max` | [30 April 2026](https://developers.openai.com/api/docs/models/gpt-6.1-sol) |
+| Current | Claude Opus 5.6 (`claude-opus-5-6`) | `medium` | [October 2026](https://platform.claude.com/docs/en/models/opus-5-6/overview) |
+| Current | GPT-6.2 Sol (`gpt-6.2-sol`) | `max` | [1 June 2026](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
+
+The **research pair** made the research runs, so only it can say whether the format inflated their jumps. The **current pair** holds each one's successor as of 1 January 2027, and says whether current models do the same. Every stated cutoff falls before the vote on 3 November 2026.
+
+Each model runs at the effort the research runs used. The Opus runs used Claude Code, whose default for Opus 5.5 is `medium`, and it is the API's default for both Opus models. The Sol runs used Codex's `ultra`, which Codex describes as "maximum reasoning with automatic task delegation"; the API offers no `ultra`, and a prompt with no tools has nothing to delegate.
 
 Every context goes through the provider's batch API as a single user message, with no system prompt and no tools ([`src/cutoff/providers.py`](src/cutoff/providers.py)). The prompt is everything the model reads.
 
@@ -60,25 +69,27 @@ J = 0.8901 (y50.5 − y49.5) + 0.3681 (y53 − y47) − 0.2582 (y56 − y44).
 
 We sign each jump so that a positive one points the way the research runs went: down for ERCOT, up for the special session. Talarico's share keeps its own sign.
 
-**The comparison.** For each file and model we subtract the grid jump from the alone jump, then average the two models. The 16 files are the sample, since contexts that read one file share its evidence. We report the mean with a 95% t interval on 15 degrees of freedom. A file drops out when either model lacks a passed answer at any share in either arm.
+**The comparison.** For each file and model we subtract the grid jump from the alone jump, then average the pair's two models. The 16 files are the sample, since contexts that read one file share its evidence. We report each pair's mean gap with a 95% t interval on 15 degrees of freedom. A file drops out of a pair's comparison when either model lacks a passed answer at any share in either arm.
 
-**Verdicts.** Each primary question gets a two-sided test against zero and an equivalence test, two one-sided tests at 5% against a margin of 5 points. That margin is about a third of the two models' average jump on each question. We adjust each kind of test over the two primaries by Holm's method. The verdict is *different* when the first adjusted p-value falls below 0.05, *equivalent* when the second does, *different, by less than the margin* when both do, and *unresolved* when neither does. Talarico's share and each model alone get estimates and intervals, and no verdict.
+**Verdicts.** The research pair's verdicts are the main result, and the current pair's are a second one. Within a pair, each primary question gets a two-sided test against zero and an equivalence test, two one-sided tests at 5% against a margin of 5 points. That margin is about a third of the research runs' average jump on each question. We adjust each kind of test over the pair's two primaries by Holm's method. The verdict is *different* when the first adjusted p-value falls below 0.05, *equivalent* when the second does, *different, by less than the margin* when both do, and *unresolved* when neither does. Talarico's share, each model alone, and the difference between the two pairs' gaps, file by file, get estimates and intervals, and no verdict.
 
-**Carry-over.** The comparison tells us about closed prompts. It carries over to the research runs only if a closed grid context behaves like a research run. We check that by subtracting each accepted run's own jump from the grid jump on that run's file and the same model, and averaging over the model's six runs. If a model's average difference passes 5 points on a primary question, we say that the verdict does not speak for that model's research runs on it. The check changes no verdict.
+**Carry-over.** The comparison tells us about closed prompts. For the research pair, it carries over to the research runs only if a closed grid context behaves like a research run. We check that by subtracting each accepted run's own jump from the grid jump on that run's file and the same model, and averaging over the model's six runs. If a model's average difference passes 5 points on a primary question, we say that the verdict does not speak for that model's research runs on it. The check changes no verdict.
 
-**What we report.** Whatever the verdict, a paper of ours that gives the research runs' Texas jumps gives the alone arm's pooled jumps beside them.
+**What we report.** Whatever the verdict, a paper of ours that gives the research runs' Texas jumps gives the research pair's alone jumps beside them.
 
 ## Precision
 
-If answers vary by 5.4 points within a share, the standard error of each pooled difference comes to 1.35 points. The research runs' own answers varied by at most that much within a model and share, and they also differed in their research, so we expect less. One equivalence test passes about 80% of the time, when the arms truly agree, at a standard error of 1.65 points or less. If answers vary by 8 points, the standard error comes to 1.99, and a true match could well end unresolved. These figures assume that the true difference is the same in every file and that a grid context's six answers vary independently ([`src/cutoff/design.py`](src/cutoff/design.py)).
+If answers vary by 5.4 points within a share, the standard error of each pair's gap comes to 1.35 points. The research runs' own answers varied by at most that much within a model and share, and they also differed in their research, so we expect less. One equivalence test passes about 80% of the time, when the arms truly agree, at a standard error of 1.65 points or less. If answers vary by 8 points, the standard error comes to 1.99, and a true match could well end unresolved. These figures assume that the true difference is the same in every file and that a grid context's six answers vary independently ([`src/cutoff/design.py`](src/cutoff/design.py)).
 
 ## Limits
 
 - Every context reads evidence that a run gathered while it answered all six shares. We cannot learn what a run asked about one share would have searched for.
 - The two briefs differ in wording as well as in the number of shares, as described above. The comparison takes in both.
 - We set the margin from the research runs' own jumps. On ERCOT it is 60% of Sol's jump, so a verdict of *equivalent* leaves room for a large change in that model.
-- The pooled verdict can hide effects that differ by model.
-- We infer the Opus runs' effort from Claude Code's documented default. Their records do not state it.
+- A pair's verdict can hide effects that differ by its two models.
+- The two pairs differ in their models' training and knowledge as well as in their skill, so a difference between the pairs' gaps has no single cause.
+- Opus 5.6's stated cutoff comes weeks before the vote, so it can know more about the campaign than the evidence files say. Both of its arms share that knowledge.
+- We infer the Opus research runs' effort from Claude Code's [documented default](https://code.claude.com/docs/en/model-config). Their records do not state it.
 - The evidence screen can miss a forecast, and it drops some facts along with the odds around them.
 - Both briefs repeat the research brief's summary of the large data center sales-tax exemption, which omits the requirement to contract for at least 20 MW of transmission capacity ([Texas Tax Code § 151.3595(d)(2)(C)](https://tcss.legis.texas.gov/resources/TX/htm/TX.151.htm#151.3595)).
 - Models produced every forecast and jump under stated scenarios. A jump measures how their forecasts change across 50%, not an effect anyone observed.

@@ -2,7 +2,8 @@
 
 For each file, model and arm, a jump is the registered weighted sum of the mean answers at the six shares
 (`jump.py`), times the question's registered direction. The main comparison subtracts the grid arm's jump
-from the alone arm's for each file and model, averages the two models, and treats the 16 files as the sample.
+from the alone arm's for each file and model, averages a pair's two models, and treats the 16 files as the
+sample. The research pair and the current pair each get their own verdicts.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ import numpy as np
 from scipy import stats
 
 from . import batches, paths, sources
-from .design import FAMILIES, MARGIN, MAX_FAILED, PRIMARY
+from .design import MARGIN, MAX_FAILED, MODELS, PAIRS, PRIMARY
 from .jump import BINARY, DIRECTION, KEYS, QUESTIONS, answer_value, jump
 
 ALPHA = 0.05
@@ -66,7 +67,7 @@ def signed_jumps(data: dict) -> dict:
 def summarize(values, margin: float | None = None) -> dict:
     """Mean, standard error, t intervals, the two-sided p-value against zero and, with a margin, the larger
     p-value of the two one-sided tests that the mean lies inside plus or minus the margin."""
-    x = np.asarray(values, dtype=float)
+    x = np.asarray(list(values), dtype=float)
     n = len(x)
     if n < 2:
         return {"n": n, "mean": float(x.mean()) if n else None}
@@ -103,10 +104,31 @@ def verdict(p_zero: float, p_equivalence: float) -> str:
     return "different" if different else "equivalent" if equivalent else "unresolved"
 
 
-def pooled(get, files=sources.LABELS, models=FAMILIES) -> list[float]:
-    """The models' mean for each file where every model has a value. `get(file, model)` may return None."""
-    rows = ([get(f, m) for m in models] for f in files)
-    return [float(np.mean(r)) for r in rows if all(v is not None for v in r)]
+def by_file(j: dict, q: str, models, pick=lambda a, g: a - g) -> dict[str, float]:
+    """{file: the models' mean of pick(alone jump, grid jump)}, for the files where every model has both jumps."""
+    out = {}
+    for f in sources.LABELS:
+        pairs = [(j.get((q, f, m, "alone")), j.get((q, f, m, "grid"))) for m in models]
+        if all(a is not None and g is not None for a, g in pairs):
+            out[f] = float(np.mean([pick(a, g) for a, g in pairs]))
+    return out
+
+
+def compare(j: dict, q: str, models, margin: float | None = None) -> dict:
+    """The two arms' jumps and their gap, alone minus grid, over the same files."""
+    grid, alone, gap = (by_file(j, q, models, pick) for pick in (lambda a, g: g, lambda a, g: a, lambda a, g: a - g))
+    return {"grid": summarize(grid.values()), "alone": summarize(alone.values()), "gap": summarize(gap.values(), margin)}
+
+
+def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | None) -> dict:
+    """A research model's closed grid jump minus the jump of the research run whose evidence it read."""
+    runs = [f for f in sources.ACCEPTED if sources.family(f) == MODELS[model]["family"]]
+    own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs}
+    out = summarize([j[q, f, model, "grid"] - own[f] for f in runs if (q, f, model, "grid") in j])
+    out["research_mean"] = float(np.mean(list(own.values())))
+    if margin is not None:
+        out["holds"] = out["n"] == len(runs) and abs(out["mean"]) <= margin
+    return out
 
 
 def analyze(data: dict, reference: dict) -> dict:
@@ -114,38 +136,20 @@ def analyze(data: dict, reference: dict) -> dict:
     out = {}
     for q in QUESTIONS:
         margin = MARGIN if q in PRIMARY else None
-        arm = lambda a: lambda f, m: j.get((q, f, m, a))  # noqa: E731
-
-        def gap(f, m):
-            a, g = j.get((q, f, m, "alone")), j.get((q, f, m, "grid"))
-            return None if a is None or g is None else a - g
-
-        groups = {"both models": FAMILIES, **{m: (m,) for m in FAMILIES}}
+        new, old = (by_file(j, q, PAIRS[name]) for name in ("current", "research"))
         out[q] = {
-            name: {
-                "grid": summarize(pooled(arm("grid"), models=ms)),
-                "alone": summarize(pooled(arm("alone"), models=ms)),
-                "alone minus grid": summarize(pooled(gap, models=ms), margin),
-            }
-            for name, ms in groups.items()
+            "pairs": {name: compare(j, q, models, margin) for name, models in PAIRS.items()},
+            "models": {m: compare(j, q, (m,)) for m in MODELS},
+            "current minus research": summarize([new[f] - old[f] for f in new if f in old]),
+            "carry-over": {m: carry_over(j, q, m, reference, margin) for m in PAIRS["research"]},
         }
-        # The carry-over check: the closed grid against the research run whose evidence it read.
-        out[q]["carry-over"] = {}
-        for m in FAMILIES:
-            runs = [f for f in sources.ACCEPTED if sources.family(f) == m]
-            own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs}
-            d = summarize([j[q, f, m, "grid"] - own[f] for f in runs if (q, f, m, "grid") in j])
-            d["research_mean"] = float(np.mean(list(own.values())))
-            if margin is not None:
-                d["holds"] = d["n"] == len(runs) and abs(d["mean"]) <= margin
-            out[q]["carry-over"][m] = d
-    for test in ("p_zero", "p_equivalence"):
-        adjusted = holm({q: out[q]["both models"]["alone minus grid"].get(test, 1.0) for q in PRIMARY})
-        for q in PRIMARY:
-            out[q]["both models"]["alone minus grid"][f"{test}_holm"] = adjusted[q]
-    for q in PRIMARY:
-        d = out[q]["both models"]["alone minus grid"]
-        d["verdict"] = verdict(d["p_zero_holm"], d["p_equivalence_holm"])
+    for pair in PAIRS:
+        gap = {q: out[q]["pairs"][pair]["gap"] for q in PRIMARY}
+        for test in ("p_zero", "p_equivalence"):
+            for q, p in holm({q: d.get(test, 1.0) for q, d in gap.items()}).items():
+                gap[q][f"{test}_holm"] = p
+        for d in gap.values():
+            d["verdict"] = verdict(d["p_zero_holm"], d["p_equivalence_holm"])
     return out
 
 
@@ -166,26 +170,27 @@ def report(results: dict, counts: list[dict]) -> str:
         "",
     ]
     for q in QUESTIONS:
-        digits = 1 if q in BINARY else 3
+        digits, r = 1 if q in BINARY else 3, results[q]
         L += [f"## `{q}`", "", "| | Files | Jump, grid | Jump, alone | Alone minus grid | 95% interval |", "|---|---|---|---|---|---|"]
-        for name in ("both models", *FAMILIES):
-            r = results[q][name]
-            d = r["alone minus grid"]
-            means = [_f(r[a]["mean"], digits) for a in ("grid", "alone")]
-            L.append(f"| {name} | {d['n']} | {means[0]} | {means[1]} | {_f(d['mean'], digits)} | {_ci(d, 95, digits)} |")
+        rows = [(f"{name} pair", r["pairs"][name]) for name in PAIRS] + [(MODELS[m]["id"], r["models"][m]) for m in MODELS]
+        for name, c in rows:
+            cells = [_f(c[k]["mean"], digits) for k in ("grid", "alone", "gap")]
+            L.append(f"| {name} | {c['gap']['n']} | " + " | ".join(cells) + f" | {_ci(c['gap'], 95, digits)} |")
         L.append("")
-        if q in PRIMARY:
-            d = results[q]["both models"]["alone minus grid"]
+        for name in PAIRS if q in PRIMARY else ():
+            d = r["pairs"][name]["gap"]
             L += [
-                f"Verdict: **{d['verdict']}** (Holm-adjusted p against zero {d['p_zero_holm']:.3f}, "
+                f"Verdict for the {name} pair: **{d['verdict']}** (Holm-adjusted p against zero {d['p_zero_holm']:.3f}, "
                 f"for equivalence within {MARGIN:g} points {d['p_equivalence_holm']:.3f}; 90% interval {_ci(d, 90)}).",
                 "",
             ]
-        for m, d in results[q]["carry-over"].items():
+        d = r["current minus research"]
+        L.append(f"- The current pair's gap minus the research pair's: {_f(d['mean'], digits)} ({_ci(d, 95, digits)}), over {d['n']} files.")
+        for m, d in r["carry-over"].items():
             held = {True: " Within the margin.", False: " Outside the margin."}.get(d.get("holds"), "")
             L.append(
-                f"- {m}: grid minus the research runs' own jump, over {d['n']} files: {_f(d['mean'], digits)} "
-                f"({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
+                f"- Carry-over, {MODELS[m]['id']}: grid minus the research runs' own jump, over {d['n']} files: "
+                f"{_f(d['mean'], digits)} ({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
             )
         L.append("")
     L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed attempts | No reply |", "|---|---|---|---|---|---|"]
@@ -196,7 +201,7 @@ def report(results: dict, counts: list[dict]) -> str:
 def attempt_counts() -> list[dict]:
     design, tried = batches.contexts(), batches.attempts()
     out = []
-    for m in FAMILIES:
+    for m in MODELS:
         for arm in ("grid", "alone"):
             mine = {c for c, r in design.items() if r["model"] == m and r["arm"] == arm}
             states = Counter(a["state"] for a in tried if a["context"] in mine)

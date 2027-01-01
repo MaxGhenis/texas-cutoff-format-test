@@ -125,7 +125,7 @@ def reference_runs() -> dict:
 def reference() -> dict:
     runs = reference_runs()
     means = {}
-    for fam in design.FAMILIES:
+    for fam in ("opus", "sol"):
         labels = [x for x in runs if runs[x]["family"] == fam]
         means[fam] = {q: sum(runs[x]["questions"][q]["jump"] for x in labels) / len(labels) for q in QUESTIONS}
     return {

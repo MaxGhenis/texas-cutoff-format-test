@@ -17,7 +17,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from cutoff import design, paths, sources
+from cutoff import paths, sources
 
 # Property tests run the same examples every time and keep no example database in the repository.
 PROPERTY = settings(max_examples=60, deadline=None, derandomize=True, database=None)
@@ -138,9 +138,9 @@ def test_every_label_has_one_of_the_two_families():
     assert {sources.family(x) for x in sources.SOL} == {"sol"}
 
 
-def test_each_design_family_has_an_accepted_run():
-    # build.reference() averages the accepted runs of each design family, so none can be empty.
-    assert {sources.family(x) for x in sources.ACCEPTED} == set(design.FAMILIES)
+def test_each_family_has_an_accepted_run():
+    # build.reference() averages the accepted runs of each family, so none can be empty.
+    assert {sources.family(x) for x in sources.ACCEPTED} == {"opus", "sol"}
 
 
 # ---------------------------------------------------------------------------------------------- manifest

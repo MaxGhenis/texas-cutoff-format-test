@@ -19,18 +19,24 @@ def table(name):
         return list(csv.DictReader(f))
 
 
-def test_448_contexts_two_in_each_cell_of_the_design():
+def test_896_contexts_two_in_each_cell_of_the_design():
     rows = design.context_rows()
-    assert len(rows) == 448 == len({r["context"] for r in rows})
+    assert len(rows) == 896 == len({r["context"] for r in rows})
     per = Counter((r["file"], r["model"], r["arm"], r["cell"]) for r in rows)
-    assert len(per) == 16 * 2 * 7 and set(per.values()) == {2}
+    assert len(per) == 16 * 4 * 7 and set(per.values()) == {2}
     assert all(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", r["context"]) for r in rows)
 
 
-def test_the_first_batch_is_one_whole_file_on_both_models():
+def test_the_first_batch_is_one_whole_file_on_every_model():
     first = [r for r in design.context_rows() if r["batch"] == "first"]
     assert {r["file"] for r in first} == {design.first_file()}
-    assert Counter(r["model"] for r in first) == {"opus": 14, "sol": 14}
+    assert Counter(r["model"] for r in first) == {m: 14 for m in design.MODELS}
+
+
+def test_each_pair_holds_one_model_of_each_family_at_the_research_runs_effort():
+    for pair in design.PAIRS.values():
+        assert [(design.MODELS[m]["family"], design.MODELS[m]["effort"]) for m in pair] == [("opus", "medium"), ("sol", "max")]
+    assert sorted(m for pair in design.PAIRS.values() for m in pair) == sorted(design.MODELS)
 
 
 def test_the_committed_tables_are_the_designs():
