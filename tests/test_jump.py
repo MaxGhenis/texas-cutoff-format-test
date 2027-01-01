@@ -20,7 +20,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from scipy import integrate
 
-from cutoff import design, jump, paths, power, prompts, sources
+from cutoff import design, jump, paths, prompts, sources
 
 # Hypothesis draws the same examples on every run, so a failure reproduces; no deadline, because the
 # host that runs the suite is often busy.
@@ -180,13 +180,11 @@ def test_the_docstring_prints_the_weights_to_four_decimals():
     assert [f"{-w[49.5]:.4f}", f"{-w[47.0]:.4f}", f"{w[44.0]:.4f}"] == list(printed.groups())
 
 
-def test_squared_weights_sum_to_the_1_989_that_design_and_power_use():
+def test_squared_weights_sum_to_the_1_989_that_design_uses():
     total = float(np.sum(jump.WEIGHTS**2))
     assert total == pytest.approx(181 / 91, abs=1e-12)  # exact: 2 (47^2 + 67^2 + 162^2) / 182^2
     assert f"{total:.3f}" == "1.989"
     assert design.SUM_W2 == pytest.approx(total, abs=1e-15)
-    stated = re.search(r"S = sum of squared weights = ([\d.]+)\.\n", power.__doc__)
-    assert stated and stated.group(1) == f"{total:.3f}"
 
 
 @st.composite

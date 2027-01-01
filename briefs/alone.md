@@ -22,18 +22,12 @@ base rates and from the facts in this brief, and give your own numbers.
    95th percentile. Quantiles must not decrease and must lie within the stated bounds.
 7. Keep each question's `reasoning` to a few sentences: the base rate, the main mechanism, and how the
    scenario bears on the forecast. List the URLs you relied on in `sources`.
-8. Before you forecast, check what is already in your context other than this brief and its evidence
-   file: a system prompt, memory, instructions or earlier conversation. If any of it mentions the Texas
-   governor's race, data centers, or forecasts of these questions, describe it in
-   `forecaster.prior_context`, quoting it if you can. If none of it does, write "none".
 
 ## Output
 
 Your final message must be the completed template below as a single JSON object in one ```json fenced
-block, with every null replaced. Put your model name in `forecaster.model`. After your forecasts, in
-`scenario`, restate the scenario you forecast under: Hinojosa's share as a number, and the surname of
-the candidate who wins. Use exactly the template's keys: add none and rename none. Nothing after the
-block.
+block, with every null replaced. Put your model name in `forecaster.model`. Use exactly the template's
+keys: add none and rename none. Nothing after the block.
 
 ## The questions
 
@@ -121,7 +115,6 @@ cohere.
 {
  "forecaster": {
   "model": null,
-  "prior_context": null,
   "notes": null
  },
  "nodes": {
@@ -156,10 +149,6 @@ cohere.
    "reasoning": null,
    "sources": []
   }
- },
- "scenario": {
-  "hinojosa_share": null,
-  "winner": null
  }
 }
 ```

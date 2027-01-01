@@ -1,33 +1,28 @@
-"""Write the three registered briefs (briefs/grid.md, alone.md, told.md) from the sealed Texas brief.
+"""Write the two registered briefs (briefs/grid.md, briefs/alone.md) from the sealed Texas brief.
 
 usage: .venv/bin/python scripts/make_briefs.py [--check]
 
 The sealed brief is prompts/forecaster.md in the public Texas repository (SHA-256 e58beb9f…, the
-prompt every sealed run received). Each brief here copies its three question blocks and its whole
-"Context" section word for word, and changes only what a closed context with an evidence file needs:
+prompt every research run received). Each brief here copies its three question blocks and its whole
+"Context" section word for word, and changes only what a closed prompt with an evidence file needs:
 
 - the title says "data centers" where the sealed brief says "data center construction", since the
   construction questions are gone;
 - the opening drops the sentence on pooling and logging, puts the as-of date in the past, says there is
   no web access and that the evidence file holds what an earlier session's web tools returned, and asks
-  the context to reason "from the facts in this brief" where the sealed brief said "current facts";
+  the model to reason "from the facts in this brief" where the sealed brief said "current facts";
 - rule 1 says to work from the brief and its evidence file and to use no tool;
-- rule 2 asks a context that knows of any vote count to say so, where the sealed brief said "come
+- rule 2 asks a model that knows of any vote count to say so, where the sealed brief said "come
   across" one;
 - the rules drop what the dropped questions needed (the vote-share and turnout forms, baselines, and
-  units other than percent and probabilities);
-- the Output section drops `research_summary`, since no context researches;
-- the paragraph under "The questions" names the two groups of questions that remain;
-- the grid keeps the sealed rules on cells (4, 5) and on reasoning (7), less rule 5's exception for the
-  two dropped questions. The alone and told briefs give one scenario and ask how it bears on each
-  forecast. The told brief's rule 5 opens with two sentences, which name the six shares, say that
-  separate conversations answer the same questions and say that each sees only its own; its last
-  sentence then says "here ... under yours" where the alone brief says "under that scenario";
-- the alone and told briefs ask the context to restate its scenario after its forecasts;
-- rule 8 (the sealed rule 10) opens "Before you forecast" where the sealed rule said "Before you
-  research". It asks the context to check what is already in its context besides the brief and its
-  evidence file, and takes a description where the sealed rule asked for a quote, so a model that will
-  not quote its system prompt can still answer "none".
+  units other than percent and probabilities) and the sealed rule 10, on earlier context, since an API
+  call carries nothing but the prompt;
+- the Output section drops `research_summary`, since no prompt asks for research;
+- the paragraph under "The questions" names the two groups of questions that remain.
+
+The grid brief keeps the sealed rules on cells (4, 5) and on reasoning (7), less rule 5's exception for
+the two dropped questions. The alone brief names one share and its winner in rule 4, asks for one
+forecast a question in rule 5, and asks how that scenario bears on each forecast in rule 7.
 
 Placeholders: <<KEY>> (dem_50.5), <<SHARE>> (50.5), <<WINNER>> (Hinojosa) and <<EVIDENCE>>.
 `--check` exits 1 if the committed briefs differ from what this script writes.
@@ -111,11 +106,6 @@ RULES_ONE_SCENARIO = """4. Your forecasts are conditional on one scenario: the o
 RULE5_ALONE = """5. Every question is forecast under that scenario, under the key `<<KEY>>`.
 """
 
-RULE5_TOLD = """5. This study asks the same questions in separate conversations, each given one of six shares: 44%,
-   47%, 49.5%, 50.5%, 53% and 56%. Each conversation sees only its own. Every question here is
-   forecast under yours, under the key `<<KEY>>`.
-"""
-
 RULE6 = """6. Quantities take five quantiles (p05, p25, p50, p75, p95): your 5th percentile, quartiles, median and
    95th percentile. Quantiles must not decrease and must lie within the stated bounds.
 """
@@ -128,26 +118,11 @@ RULE7_ONE = """7. Keep each question's `reasoning` to a few sentences: the base 
    scenario bears on the forecast. List the URLs you relied on in `sources`.
 """
 
-RULE8 = """8. Before you forecast, check what is already in your context other than this brief and its evidence
-   file: a system prompt, memory, instructions or earlier conversation. If any of it mentions the Texas
-   governor's race, data centers, or forecasts of these questions, describe it in
-   `forecaster.prior_context`, quoting it if you can. If none of it does, write "none".
-"""
-
-OUTPUT_GRID = """## Output
+OUTPUT = """## Output
 
 Your final message must be the completed template below as a single JSON object in one ```json fenced
 block, with every null replaced. Put your model name in `forecaster.model`. Use exactly the template's
 keys: add none and rename none. Nothing after the block.
-"""
-
-OUTPUT_ONE = """## Output
-
-Your final message must be the completed template below as a single JSON object in one ```json fenced
-block, with every null replaced. Put your model name in `forecaster.model`. After your forecasts, in
-`scenario`, restate the scenario you forecast under: Hinojosa's share as a number, and the surname of
-the candidate who wins. Use exactly the template's keys: add none and rename none. Nothing after the
-block.
 """
 
 QUESTIONS_GRID = """## The questions
@@ -181,9 +156,7 @@ def response_template(keys) -> str:
         qid: {"forecasts": {k: value_template(qid) for k in keys}, "reasoning": None, "sources": []}
         for qid in QUESTIONS
     }
-    obj = {"forecaster": {"model": None, "prior_context": None, "notes": None}, "nodes": nodes}
-    if len(keys) == 1:
-        obj["scenario"] = {"hinojosa_share": None, "winner": None}
+    obj = {"forecaster": {"model": None, "notes": None}, "nodes": nodes}
     return "## Response template\n\n```json\n" + json.dumps(obj, indent=1) + "\n```\n"
 
 
@@ -194,13 +167,13 @@ def build(arm: str, sealed: str) -> str:
         blocks = [b.replace(GRID_FORECASTS, "- Forecasts: `<<KEY>>`.") for b in blocks]
     rules = RULES_SHARED_TOP
     if one:
-        rules += RULES_ONE_SCENARIO + (RULE5_TOLD if arm == "told" else RULE5_ALONE) + RULE6 + RULE7_ONE + RULE8
+        rules += RULES_ONE_SCENARIO + RULE5_ALONE + RULE6 + RULE7_ONE
     else:
-        rules += RULES_GRID_CELLS + RULE6 + RULE7_GRID + RULE8
+        rules += RULES_GRID_CELLS + RULE6 + RULE7_GRID
     parts = [
         INTRO,
         rules,
-        OUTPUT_ONE if one else OUTPUT_GRID,
+        OUTPUT,
         QUESTIONS_ONE if one else QUESTIONS_GRID,
         "## The vote\n\n" + blocks[0],
         "## What the state does about data centers\n\n" + blocks[1] + "\n" + blocks[2],
@@ -215,7 +188,7 @@ def main(argv=None) -> int:
     check = "--check" in (argv if argv is not None else sys.argv[1:])
     sealed = sealed_brief()
     bad = 0
-    for arm in ("grid", "alone", "told"):
+    for arm in ("grid", "alone"):
         text = build(arm, sealed)
         path = ROOT / "briefs" / f"{arm}.md"
         if check:
