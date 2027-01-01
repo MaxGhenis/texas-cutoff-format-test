@@ -218,7 +218,18 @@ def test_the_original_files_own_gap_is_reported_when_the_pooled_one_hides_it():
         assert gap(got, q)["verdict"] == "equivalent" and gap(got, q)["mean"] == pytest.approx(0)
         for m in design.PAIRS["research"]:
             d = got[q]["carry-over"][m]
-            assert d["check"] == "within" and d["gap"]["n"] == 6 and d["gap"]["mean"] == pytest.approx(-8)
+            assert d["check"] == "within" and d["own files"]["gap"]["n"] == 6 and d["own files"]["gap"]["mean"] == pytest.approx(-8)
+
+
+def test_the_original_files_arms_are_compared_on_the_same_files():
+    """One run's file has a grid jump of 50 and no alone jump, and must not lift the mean grid jump beside the others'."""
+    q, runs = design.PRIMARY[0], [f for f in sources.ACCEPTED if f.startswith("opus")]
+    data = made(lambda q, f, m, a: 50 if f == runs[0] else 10 + 2 * (a == "alone"))
+    del data[q, runs[0], "opus55", "alone"]
+    got = A.analyze(data, REFERENCE)
+    own = got[q]["carry-over"]["opus55"]["own files"]
+    assert [own[k]["mean"] for k in ("grid", "alone", "gap")] == pytest.approx([10, 12, 2]) and own["gap"]["n"] == 5
+    assert "  On the 5 of those files where both arms are complete: grid +10.0, alone +12.0, alone minus grid +2.0" in A.report(got, [])
 
 
 def test_missing_files_are_named_with_the_gap_that_would_change_the_answer():
@@ -335,6 +346,15 @@ def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_
     assert batches.notes() == {knew: "MOCK note", other: "MOCK note"}
     with pytest.raises(A.NotReady, match="2 answers left a note"):
         A.run()
+    raw = next((paths.PRIVATE / "raw").glob("MOCK-opus56-*.jsonl"))
+    kept = raw.read_text()
+    for act in (lambda: raw.unlink(), lambda: raw.write_text(kept.replace("MOCK note", "none")), lambda: (paths.PRIVATE / "batches.jsonl").rename(paths.PRIVATE / "MOCK")):
+        raw.write_text(kept)
+        act()
+        with pytest.raises(SystemExit, match="missing or has changed|not the study's own store"):
+            batches.notes()
+    (paths.PRIVATE / "MOCK").rename(paths.PRIVATE / "batches.jsonl")
+    assert len(batches.notes()) == 2
     listed = paths.OUTPUTS / "knew_results.txt"
     listed.write_text("sol-3_opus55_grid_r1\n")
     with pytest.raises(SystemExit, match="left no note: sol-3_opus55_grid_r1"):
@@ -350,7 +370,8 @@ def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_
     assert "The same, without" not in A.run()
 
 
-def test_the_notes_wait_until_every_context_is_closed():
+def test_the_notes_wait_until_every_context_is_closed(monkeypatch):
+    monkeypatch.setattr(registration, "check", lambda: None)
     with pytest.raises(SystemExit, match="still open"):
         batches.notes()
 

@@ -23,6 +23,7 @@ def main(argv=None) -> int:
     s.add_argument("--limit", type=int, help="send at most this many")
     c = sub.add_parser("collect", help="collect a model's finished batches")
     c.add_argument("model", choices=MODELS)
+    c.add_argument("--accept", action="store_true", help="take results that do not add up, and hold what we cannot read")
     sub.add_parser("notes", help="print each note a passed answer left, once every context is closed")
     sub.add_parser("analyze", help="run the registered analysis, once every context is closed")
     a = p.parse_args(argv)
@@ -44,7 +45,7 @@ def main(argv=None) -> int:
     elif a.command == "send":
         print(batches.send(a.model, a.cap, a.organization, a.limit))
     elif a.command == "collect":
-        print("\n".join(batches.collect(a.model)) or f"{a.model}: nothing to collect")
+        print("\n".join(batches.collect(a.model, a.accept)) or f"{a.model}: nothing to collect")
     elif a.command == "notes":
         print("\n".join(f"{c}: {said}" for c, said in batches.notes().items()) or "no answer left a note")
     else:

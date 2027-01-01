@@ -34,11 +34,8 @@ class NotReady(SystemExit):
 def load(without=frozenset()) -> dict:
     """{(question, file, model, arm): {share key: [answers]}}, after checking the tables against the design and
     leaving out the contexts in `without`."""
-    design = batches.contexts()
-    tried = batches.attempts()
-    passed = Counter(a["context"] for a in tried if a["state"] == "passed")
-    failed = Counter(a["context"] for a in tried if a["state"] == "failed")
-    still = [c for c in design if not passed[c] and failed[c] < MAX_FAILED]
+    design, tried, still = batches.contexts(), batches.attempts(), batches.unclosed()
+    passed = batches.contexts_of(tried, "passed")
     if still:
         raise NotReady(f"{len(still)} contexts are still open; the analysis runs once, when none is")
     closed = Counter()  # failed answers so far, or MAX_FAILED once one has passed
@@ -48,7 +45,7 @@ def load(without=frozenset()) -> dict:
             raise SystemExit("outputs/attempts.csv holds an attempt after its context closed")
         if a["state"] == "passed" and not batches.served_by(a["served"], design[c]["model"]):
             raise SystemExit("outputs/attempts.csv passes an answer from another model")
-        closed[c] += {"passed": MAX_FAILED, "failed": 1, "none": 0}[a["state"]]
+        closed[c] += {"passed": MAX_FAILED, "failed": 1}.get(a["state"], 0)
     want = {
         (c, q, k)
         for c in passed
@@ -165,15 +162,15 @@ def needed(gap: dict, n_files: int = len(sources.LABELS)) -> dict[str, float]:
 
 
 def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | None) -> dict:
-    """A research model's closed grid jump minus the jump of the research run whose evidence it read, and the
-    gap between its two arms on those runs' files."""
+    """A research model's closed grid jump minus the jump of the research run whose evidence it read, and its two
+    arms' jumps and their gap on those runs' files, where both arms are complete."""
     runs = [f for f in sources.ACCEPTED if sources.family(f) == MODELS[model]["family"]]
     own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs if (q, f, model, "grid") in j}
     each = {f: j[q, f, model, "grid"] - own[f] for f in own}
     out = summarize(each.values())
     out["research_mean"] = float(np.mean(list(own.values()))) if own else None
     out["by_file"] = each
-    out["gap"] = summarize([d for f, d in by_file(j, q, (model,)).items() if f in runs])
+    out["own files"] = compare({k: v for k, v in j.items() if k[1] in runs}, q, (model,))
     if margin is not None:
         out["check"] = "incomplete" if len(own) < len(runs) else "within" if round(abs(out["mean"]), PLACES) <= margin else "outside"
     return out
@@ -216,7 +213,8 @@ def report(results: dict, counts: list[dict]) -> str:
     L = [
         "# Results",
         "",
-        "Models produced every number here under stated scenarios. None is an observation. Jumps are in points, "
+        "Models made the forecasts, under stated scenarios, and this analysis computes every jump, interval and "
+        "p-value from them. None of it is an observation of what happened. Jumps are in points, "
         "signed so that a positive jump points the registered way; Talarico's share keeps its own sign. Each interval "
         "stands alone, with no adjustment for the others.",
         "",
@@ -259,7 +257,9 @@ def report(results: dict, counts: list[dict]) -> str:
                 f"{_f(d['mean'], digits)} ({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
             )
             L.append("  By file: " + (", ".join(f"{f} {_f(x, digits)}" for f, x in d["by_file"].items()) or "none") + ".")
-            L.append(f"  Alone minus grid on those runs' files: {_f(d['gap']['mean'], digits)} ({_ci(d['gap'], 95, digits)}), over {d['gap']['n']} files.")
+            o = d["own files"]
+            grid, alone, diff = (_f(o[k]["mean"], digits) for k in ("grid", "alone", "gap"))
+            L.append(f"  On the {o['gap']['n']} of those files where both arms are complete: grid {grid}, alone {alone}, alone minus grid {diff} ({_ci(o['gap'], 95, digits)}).")
         L.append("")
     L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed three times | Failed attempts | No reply |", "|---|---|---|---|---|---|---|"]
     L += [f"| {c['model']} | {c['arm']} | {c['contexts']} | {c['passed']} | {c['contexts'] - c['passed']} | {c['failed']} | {c['none']} |" for c in counts]

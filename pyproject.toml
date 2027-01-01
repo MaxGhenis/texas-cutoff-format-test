@@ -7,6 +7,7 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "numpy>=2.0",
+    "opentimestamps>=0.4.5",
     "scipy>=1.13",
 ]
 

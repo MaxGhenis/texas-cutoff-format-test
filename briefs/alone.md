@@ -10,8 +10,8 @@ base rates and from the facts in this brief, and give your own numbers.
 
 1. Work from this brief and its evidence file. Do not use any tool: no web search, no files, no code.
 2. Do not use vote counts or results of the 2026-11-03 election, even partial ones; turnout figures
-   from early voting are fine. If you know of any count, say so in `forecaster.notes`; if you
-   know of none, write "none" there.
+   from early voting are fine. If you know of any count or result, even only who won a race,
+   say so in `forecaster.notes`; if you know of none, write "none" there.
 3. Every number is an absolute level in the unit stated (percent, probabilities), never a ratio or a
    change. Give each probability as a decimal from 0 to 1.
 4. Your forecasts are conditional on one scenario: the official canvass gives Gina Hinojosa exactly
@@ -37,8 +37,8 @@ about data centers, is forecast under it. Read every question before forecasting
 cohere.
 
 Where a question's heading and its resolution differ, the resolution decides. For
-`special_session_data_centers`, a call counts whoever is governor when it is made: Abbott until January
-2027, and after that the winner of this election, whether that is Abbott or Hinojosa.
+`special_session_data_centers`, a call counts whoever is governor when it is made: Abbott until the
+January 2027 inauguration, and after it the winner of this election, whether that is Abbott or Hinojosa.
 
 ## The vote
 

@@ -152,11 +152,14 @@ def test_two_analyses_agree_and_the_report_prints_the_right_numbers(monkeypatch)
             off = [J[q, m, "grid", f] - t for f, t in zip(runs, theirs)]
             d = got[q]["carry-over"][m]
             check(d, off)
-            check(d["gap"], [J[q, m, "alone", f] - J[q, m, "grid", f] for f in runs])
+            grid, alone = ([J[q, m, arm, f] for f in runs] for arm in ("grid", "alone"))
+            gap = np.subtract(alone, grid)
+            for name, x in (("grid", grid), ("alone", alone), ("gap", gap)):
+                check(d["own files"][name], x)
             assert d["by_file"] == pytest.approx(dict(zip(runs, off))) and len(runs) == 6
             assert f"- Carry-over, {NAME[m]}: grid minus the research runs' own jump, over 6 files: {say(np.mean(off), q)} ({span(d, q)}), against a mean research jump of {say(np.mean(theirs), q)}." in sections[q]
             assert "  By file: " + ", ".join(f"{f} {say(x, q)}" for f, x in zip(runs, off)) + "." in sections[q]
-            assert f"  Alone minus grid on those runs' files: {say(d['gap']['mean'], q)} ({span(d['gap'], q)}), over 6 files." in sections[q]
+            assert f"  On the 6 of those files where both arms are complete: grid {say(np.mean(grid), q)}, alone {say(np.mean(alone), q)}, alone minus grid {say(gap.mean(), q)} ({span(d['own files']['gap'], q)})." in sections[q]
             if margin:
                 assert d["check"] == ("within" if abs(np.mean(off)) <= 5 else "outside")
     for name, models in PAIR.items():

@@ -8,3 +8,5 @@ __pycache__/
 private/
 *.rollout.jsonl
 rollout-*.jsonl
+# The lock that `cutoff send` and `cutoff collect` hold.
+outputs/.lock

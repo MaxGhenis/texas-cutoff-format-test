@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from cutoff import batches, design, registration
+from cutoff import batches, design, paths, registration
 from cutoff.answer import QUANTILE_KEYS
 from cutoff.jump import BINARY, KEYS, QUESTIONS
 
@@ -74,7 +74,14 @@ class API:
             state, text = self.script(line["custom_id"])
             if state != "no line":
                 out.append(reply(self.model, line["custom_id"], text, state, tokens=self.tokens))
-        return out
+        return finished(out)
+
+
+def finished(lines, **other) -> dict:
+    """A finished MOCK batch whose counts match its lines, unless `other` says otherwise."""
+    replies = sum(x["result"]["type"] == "succeeded" if "result" in x else x["response"]["status_code"] == 200 for x in lines)
+    errors = len(lines) - replies
+    return {"facts": {"ran": True, "made": replies, "replies": replies, "failed": errors, "errors": errors, "usage": None} | other, "lines": lines}
 
 
 def keys_of(context: str):
@@ -82,12 +89,25 @@ def keys_of(context: str):
     return KEYS if cell == "all" else (cell,)
 
 
+PLAIN = {}  # the files of a finished study in which every answer passes, once a test has made one
+
+
 def run_study(monkeypatch, script=None):
     """Fill the output tables through the MOCK provider, skipping the registration and prompt files."""
     monkeypatch.setattr(registration, "check", lambda: None)
     monkeypatch.setattr(batches, "prompt_text", lambda prompt, digest: "MOCK")
+    if script is None and PLAIN:
+        for (root, name), data in PLAIN.items():
+            path = getattr(paths, root) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return
     for model in design.MODELS:
         api = API(model, script)
         while batches.choose(model):
             batches.send(model, 1e6, "MOCK-org", None, api)
-            batches.collect(model, api)
+            batches.collect(model, api=api)
+    if script is None:
+        for root in ("PRIVATE", "OUTPUTS"):
+            folder = getattr(paths, root)
+            PLAIN.update({(root, p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()})

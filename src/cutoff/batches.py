@@ -1,20 +1,23 @@
 """Send contexts as batches, collect their answers, and keep the record of both.
 
-- `PRIVATE/batches.jsonl` gets one line before a batch goes out (its contexts) and one after (the
-  provider's id for it). A line with no id after it means a send broke off half way, and nothing else goes
-  out until a person checks the provider's list of batches and adds the line by hand: the batch's id, or
-  "none" when no batch exists.
-- `PRIVATE/raw/<batch>.jsonl` keeps the provider's result lines as they came. Its file marks a batch collected.
+One rule runs through this file: a context goes out again only on clear evidence about its last attempt. Either
+a reply came back and failed, or the provider says that it made none. Anything else is *held*: it counts at the
+most it could have cost, and it goes out again only when a person says so.
+
+- `PRIVATE/batches.jsonl` is the record. Each send gets one line before it goes out (its contexts), one after
+  (the provider's id for the batch) and one when we take its results (their SHA-256). A send with no id broke off
+  half way, and nothing else goes out until a person checks the provider's list of batches and adds the line by
+  hand: {"send": 3, "batch": "<its id>"}, or "none" when no batch exists. A person may also write
+  {"send": 3, "resend": ["<context>"], "why": "..."} to let held contexts go out again.
+- `PRIVATE/raw/<batch>.jsonl` holds the provider's own counts on its first line, then its result lines as they came.
 - `outputs/batches.csv` holds one row for each send, `outputs/attempts.csv` one for each context in each collected
   batch, and `outputs/answers.csv` the numbers of each passed answer. `send` and `collect` first rewrite all three
-  from the private files, so they cannot drift, and a crash between two writes mends itself. Both stop when
-  `outputs/` knows of a send or an attempt that the private record lacks: that record is old, or another study's.
+  from the private files, so a crash between two writes mends itself. Both stop when the private files no longer
+  hold what `outputs/batches.csv` says they did.
 
 One `send` or `collect` runs at a time. `send` stays under its dollar cap even if every reply it has out, and
-every one it adds, runs to the output limit; what does not fit waits for the next send.
-
-A context is open until one answer passes or three fail. An attempt that brings back no reply counts as
-neither, and the context goes out again. Nothing here prints a forecast.
+every one it adds, runs to the output limit; what does not fit waits for the next send. A context is open until
+one answer passes or three fail. An attempt with no reply counts as neither. Nothing here prints a forecast.
 """
 
 from __future__ import annotations
@@ -30,14 +33,15 @@ import re
 from collections import Counter
 from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from functools import lru_cache
 
 from . import paths, providers, registration
 from .answer import AnswerError, extract, forecasts
 from .design import MAX_FAILED, MAX_OUTPUT_TOKENS, MODELS
 from .jump import KEYS, answer_value
 
-ATTEMPTS = ("context", "batch", "state", "problem", "note", "served", "input_tokens", "output_tokens", "reasoning_tokens", "cached_tokens", "written_tokens")
-BATCHES = ("send", "model", "at", "contexts", "batch")
+BATCHES = ("send", "model", "at", "contexts", "intent", "batch", "raw", "dollars")
+ATTEMPTS = ("context", "batch", "state", "problem", "note", "served", *(f"{k}_tokens" for k in providers.TOKENS))
 ANSWERS = ("context", "question", "cell", "value", "raw")
 FRAMING = 1000  # tokens: more than a provider adds around one message
 NO_BATCH = "none"  # a broken send that a person found to have made no batch
@@ -71,8 +75,19 @@ def _csv(columns, rows) -> str:
     return buf.getvalue()
 
 
+@lru_cache(maxsize=8)
+def _read_once(path, changed: int) -> tuple[dict, ...]:
+    return tuple(_rows(path))
+
+
+def _design(name: str) -> tuple[dict, ...]:
+    """A design table, read again only when its file changes."""
+    path = paths.DESIGN / name
+    return _read_once(path, path.stat().st_mtime_ns)
+
+
 def contexts() -> dict[str, dict]:
-    return {r["context"]: r for r in _rows(paths.DESIGN / "contexts.csv")}
+    return {r["context"]: r for r in _design("contexts.csv")}
 
 
 def attempts() -> list[dict]:
@@ -83,31 +98,60 @@ def answers() -> list[dict]:
     return _rows(paths.OUTPUTS / "answers.csv")
 
 
+def contexts_of(rows: list[dict], *states: str) -> set[str]:
+    return {a["context"] for a in rows if a["state"] in states}
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def _ledger():
     return paths.PRIVATE / "batches.jsonl"
 
 
+def _raw(batch: str):
+    return paths.PRIVATE / "raw" / f"{batch}.jsonl"
+
+
 def ledger() -> list[dict]:
-    """Every send: {"send", "model", "at", "contexts", "batch"}, where "batch" is None after a broken send."""
+    """Every send: {"send", "model", "at", "contexts", "batch", "raw", "resend"}. "batch" is None after a broken
+    send, and "raw" until we take the results."""
     out: dict[int, dict] = {}
     for line in _ledger().read_text().splitlines() if _ledger().exists() else []:
         d = json.loads(line)
+        mine = out.get(d["send"])
         if "contexts" in d:
-            if d["send"] in out:
+            if mine:
                 raise SystemExit("the record of batches names a send twice")
-            out[d["send"]] = {**d, "batch": None}
-        elif d["send"] not in out or out[d["send"]]["batch"] is not None:
-            raise SystemExit("the record of batches gives a batch to no send, or a second one to a send")
-        elif d["batch"] != NO_BATCH and d["batch"] in {b["batch"] for b in out.values()}:
-            raise SystemExit("the record of batches names a batch twice")
+            out[d["send"]] = {**d, "batch": None, "raw": None, "resend": []}
+        elif not mine:
+            raise SystemExit("the record of batches has a line for a send it does not hold")
+        elif "batch" in d:
+            if mine["batch"]:
+                raise SystemExit("the record of batches gives a send a second batch")
+            if d["batch"] != NO_BATCH and d["batch"] in {b["batch"] for b in out.values()}:
+                raise SystemExit("the record of batches names a batch twice")
+            mine["batch"] = d["batch"]
+        elif "raw" in d:
+            if mine["raw"]:
+                raise SystemExit("the record of batches takes a batch's results twice")
+            mine["raw"] = d["raw"]
         else:
-            out[d["send"]]["batch"] = d["batch"]
+            if not set(d["resend"]) <= set(mine["contexts"]):
+                raise SystemExit("the record of batches sends a context again that its send does not hold")
+            mine["resend"] += d["resend"]
     return list(out.values())
 
 
 def sent() -> list[dict]:
     """Every send that made a batch, or may have."""
     return [b for b in ledger() if b["batch"] != NO_BATCH]
+
+
+def waiting() -> list[dict]:
+    """The sends whose results we have not taken."""
+    return [b for b in sent() if not b["raw"]]
 
 
 def _log(record: dict) -> None:
@@ -118,66 +162,77 @@ def _log(record: dict) -> None:
         os.fsync(f.fileno())
 
 
+def _row(b: dict) -> dict:
+    """A send's row in outputs/batches.csv, less its cost."""
+    intent = sha(json.dumps([b["model"], b["contexts"]]))
+    return {"send": str(b["send"]), "model": b["model"], "at": b["at"], "contexts": str(len(b["contexts"])), "intent": intent, "batch": b["batch"] or "", "raw": b["raw"] or ""}
+
+
 def _own_store() -> None:
-    """Stop unless the private record covers every send and attempt that `outputs/` knows of."""
-    mine = {(str(b["send"]), b["at"]): b["batch"] for b in ledger()}
-    listed = _rows(paths.OUTPUTS / "batches.csv")
-    known = all((r["send"], r["at"]) in mine and r["batch"] in ("", mine[r["send"], r["at"]]) for r in listed)
-    if not known or {a["batch"] for a in attempts()} - set(mine.values()):
-        raise SystemExit(f"outputs/ knows of batches that {_ledger()} lacks: this is not the study's own store, or not all of it")
+    """Stop unless the private files still hold everything that outputs/batches.csv says they did."""
+    mine = {r["send"]: r for r in map(_row, ledger())}
+    for r in _rows(paths.OUTPUTS / "batches.csv"):
+        if any(r[k] not in ("", mine.get(r["send"], {}).get(k)) for k in BATCHES[:-1]):
+            raise SystemExit(f"outputs/batches.csv and {_ledger()} disagree on send {r['send']}: this is not the study's own store, or not all of it")
+    for b in sent():
+        if b["raw"] and not (_raw(b["batch"]).exists() and sha(_raw(b["batch"]).read_text()) == b["raw"]):
+            raise SystemExit(f"{_raw(b['batch'])} is missing or has changed: put back the file whose SHA-256 is {b['raw']}")
 
 
 @contextmanager
 def alone():
-    """Hold the study's one lock, with the output tables up to date, or stop."""
-    paths.PRIVATE.mkdir(parents=True, exist_ok=True)
-    with (paths.PRIVATE / "lock").open("w") as f:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SystemExit("another send or collect is running") from None
+    """Hold the study's lock, in this checkout and in the private store, with the output tables up to date, or stop."""
+    held = []
+    try:
+        for folder in (paths.OUTPUTS, paths.PRIVATE):
+            folder.mkdir(parents=True, exist_ok=True)
+            held.append((folder / ".lock").open("w"))
+            try:
+                fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit("another send or collect is running") from None
         _own_store()
         rebuild()
         yield
+    finally:
+        for f in held:
+            f.close()
 
 
-def _raw(batch: str):
-    return paths.PRIVATE / "raw" / f"{batch}.jsonl"
-
-
-def waiting() -> list[dict]:
-    """The batches sent and not yet collected."""
-    return [b for b in sent() if b["batch"] is None or not _raw(b["batch"]).exists()]
+def unclosed(model: str | None = None) -> list[dict]:
+    """The contexts with no passed answer and fewer than three failed ones."""
+    rows = attempts()
+    passed, failed = contexts_of(rows, "passed"), Counter(a["context"] for a in rows if a["state"] == "failed")
+    return [c for cid, c in contexts().items() if model in (None, c["model"]) and cid not in passed and failed[cid] < MAX_FAILED]
 
 
 def open_contexts(model: str) -> list[dict]:
-    """The contexts that still need an answer and are in no batch now."""
-    rows = attempts()
-    passed = {a["context"] for a in rows if a["state"] == "passed"}
-    failed = Counter(a["context"] for a in rows if a["state"] == "failed")
-    out = {c for b in waiting() for c in b["contexts"]}
-    return [
-        c
-        for cid, c in contexts().items()
-        if c["model"] == model and cid not in passed and cid not in out and failed[cid] < MAX_FAILED
-    ]
-
-
-def spent(model: str) -> float:
-    """What a model's replies cost. One that came without its token counts costs the most it could."""
-    design, out = contexts(), 0.0
-    for a in attempts():
-        if design[a["context"]]["model"] == model:
-            used = [a[f"{k}_tokens"] for k in ("input", "output", "cached", "written")]
-            out += providers.cost(model, *map(int, used)) if used[0] else ceiling(design[a["context"]])
-    return out
+    """The contexts that may go out now: unclosed, in no batch that is out, and not held."""
+    busy = {c for b in waiting() for c in b["contexts"]} | contexts_of(attempts(), "held")
+    return [c for c in unclosed(model) if c["context"] not in busy]
 
 
 def ceiling(context: dict) -> float:
     """The most one context can cost: a token for every byte of its prompt, and a reply that runs to the limit."""
-    size = {r["prompt"]: int(r["bytes"]) for r in _rows(paths.DESIGN / "prompts.csv")}
-    tokens = size[context["prompt"]] + FRAMING
+    size = next(int(r["bytes"]) for r in _design("prompts.csv") if r["prompt"] == context["prompt"])
+    tokens = size + FRAMING
     return providers.cost(context["model"], tokens, MAX_OUTPUT_TOKENS, written=tokens)
+
+
+def _dollars(b: dict, facts: dict, tried: list[dict]) -> float:
+    """What a collected batch cost: the sum over its attempts, each at its ceiling when we lack its token counts, or
+    the price of the whole batch's tokens as the provider counts them, if that is more."""
+    design, total = contexts(), 0.0
+    for a in tried:
+        used = [a[f"{k}_tokens"] for k in ("input", "output", "cached", "written")]
+        total += ceiling(design[a["context"]]) if used[0] is None else providers.cost(b["model"], *used)
+    u = facts.get("usage") or {}
+    cached = (u.get("input_tokens_details") or {}).get("cached_tokens") or 0
+    return max(total, providers.cost(b["model"], u.get("input_tokens") or 0, u.get("output_tokens") or 0, cached))
+
+
+def spent(model: str) -> float:
+    return sum(float(r["dollars"]) for r in _rows(paths.OUTPUTS / "batches.csv") if r["model"] == model and r["dollars"])
 
 
 def prompt_text(prompt: str, digest: str) -> str:
@@ -190,13 +245,13 @@ def prompt_text(prompt: str, digest: str) -> str:
 def choose(model: str) -> list[dict]:
     """What may go out next: the first 14 contexts until each has come back with an answer, then, if 12 of them
     passed and one of those is a grid answer, every other open context."""
-    first = {cid for cid, c in contexts().items() if c["model"] == model and c["batch"] == "first"}
-    back = {a["context"] for a in attempts() if a["state"] != "none"}
+    first = {cid: c for cid, c in contexts().items() if c["model"] == model and c["batch"] == "first"}
+    back = contexts_of(attempts(), "passed", "failed", "held")
     opened = open_contexts(model)
-    if not first <= back:
-        return [c for c in opened if c["context"] in first - back]
-    passed = first & {a["context"] for a in attempts() if a["state"] == "passed"}
-    grid = sum(contexts()[c]["arm"] == "grid" for c in passed)
+    if not set(first) <= back:
+        return [c for c in opened if c["context"] in set(first) - back]
+    passed = contexts_of(attempts(), "passed") & set(first)
+    grid = sum(first[c]["arm"] == "grid" for c in passed)
     if len(passed) < FIRST_BATCH_PASS or not grid:
         raise SystemExit(f"{model}: {len(passed)} of {len(first)} first answers passed, {grid} of 2 in the grid; find out why before more go out")
     return opened
@@ -225,10 +280,8 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
             return f"{model}: nothing to send"
         if not chosen:
             raise SystemExit(f"{provider}: ${used:.2f} spent, and the next context could pass the ${cap:.2f} cap")
-        digests = {r["prompt"]: r["sha256"] for r in _rows(paths.DESIGN / "prompts.csv")}
-        lines = [
-            providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen
-        ]
+        digests = {r["prompt"]: r["sha256"] for r in _design("prompts.csv")}
+        lines = [providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen]
         api = api or providers.client(model)
         found = api.organization()
         if not found or found != organization:
@@ -236,10 +289,10 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
         n = len(ledger()) + 1
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         _log({"send": n, "model": model, "at": now, "contexts": [c["context"] for c in chosen]})
-        _write_batches()
+        rebuild()
         batch = api.send(lines)
         _log({"send": n, "batch": batch})
-        _write_batches()
+        rebuild()
         return f"{model}: sent {len(chosen)} of {len(opened)} open contexts; {provider} ${used:.2f} spent, ${most:.2f} at the very most, cap ${cap:.2f}"
 
 
@@ -264,10 +317,10 @@ def served_by(name: str, model: str) -> bool:
 
 def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
     """One attempt's row, and its answer rows when it passes."""
-    state, problem, said, rows = "none", record["problem"], "", []
-    if record["state"] == "cut":
+    state, problem, said, rows = record["state"], record["problem"], "", []
+    if state == "cut":
         state = "failed"
-    elif record["state"] == "answer":
+    elif state == "answer":
         keys = KEYS if context["cell"] == "all" else (context["cell"],)
         try:
             if not served_by(record["served"], context["model"]):
@@ -280,85 +333,106 @@ def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
             ]  # fmt: skip
         except AnswerError as e:
             state, problem = "failed", str(e)
-    attempt = {
-        "context": context["context"],
-        "state": state,
-        "problem": problem,
-        "note": said,
-        "served": record["served"],
-        **{f"{k}_tokens": record[k] for k in providers.TOKENS},
-    }
-    return attempt, rows
+    attempt = {"context": context["context"], "state": state, "problem": problem, "note": said, "served": record["served"]}
+    return attempt | {f"{k}_tokens": record[k] for k in providers.TOKENS}, rows
 
 
-def graded(batch: dict, lines: list[dict]) -> list[tuple[dict, list[dict]]]:
-    """Each sent context's attempt and answers, once the results match what was sent."""
-    design, read = contexts(), providers.READ[MODELS[batch["model"]]["provider"]]
+def _read(b: dict, line) -> dict | None:
+    """A result line as a plain record, or None when it has a form we cannot read."""
     try:
-        records = [read(x) for x in lines]
-    except (AttributeError, KeyError, TypeError) as e:
-        raise SystemExit(f"{batch['batch']}: a result line has a form we cannot read ({type(e).__name__})") from None
-    by_context = {r["context"]: r for r in records}
-    if len(by_context) != len(records) or not set(by_context) <= set(batch["contexts"]):
-        raise SystemExit(f"{batch['batch']}: its results do not match the contexts sent")
-    gone = lambda cid: providers.record(cid, "none", problem="the provider returned no line")  # noqa: E731
-    return [grade(by_context.get(cid) or gone(cid), design[cid]) for cid in batch["contexts"]]
+        return providers.READ[MODELS[b["model"]]["provider"]](line)
+    except providers.UNREADABLE:
+        return None
 
 
-def _write_batches() -> None:
-    _write(paths.OUTPUTS / "batches.csv", _csv(BATCHES, [{**b, "contexts": len(b["contexts"])} for b in ledger()]))
+def trouble(b: dict, facts: dict, lines: list) -> str:
+    """Why we should not take a finished batch's results yet, or nothing."""
+    if facts["replies"] != facts["made"] or facts["errors"] < facts["failed"]:
+        return f"the download holds {facts['replies']} replies and {facts['errors']} errors, and the provider counts {facts['made']} and {facts['failed']}"
+    if not facts["ran"]:
+        return ""
+    records = [_read(b, x) for x in lines]
+    if None in records:
+        return f"{records.count(None)} of its result lines have a form we cannot read"
+    if sorted(r["context"] for r in records) != sorted(b["contexts"]):
+        return "its results do not match the contexts sent"
+    return ""
+
+
+def graded(b: dict, facts: dict, lines: list) -> list[tuple[dict, list[dict]]]:
+    """Each sent context's attempt and answers. A context without exactly one line that we can read is held."""
+    design, out, records = contexts(), [], [r for r in (_read(b, x) for x in lines) if r]
+    for cid in b["contexts"]:
+        mine = [r for r in records if r["context"] == cid]
+        if not facts["ran"]:
+            record = providers.record(cid, "none", problem="the provider refused the whole batch")
+        elif len(mine) == 1:
+            record = mine[0]
+        else:
+            state = "none" if cid in b["resend"] else "held"
+            record = providers.record(cid, state, problem="no single result line that we can read", tokens=(None,) * 5)
+        out.append(grade(record, design[cid]))
+    return out
+
+
+def _taken(b: dict) -> tuple[dict, list]:
+    """The provider's counts and the result lines of a batch whose results we took."""
+    facts, *lines = map(json.loads, _raw(b["batch"]).read_text().splitlines())
+    return facts, lines
 
 
 def rebuild() -> None:
     """Write the output tables from the private files, each batch in the order it was sent."""
-    tried, values = [], []
-    for b in sent():
-        if b["batch"] and _raw(b["batch"]).exists():
-            for attempt, rows in graded(b, [json.loads(x) for x in _raw(b["batch"]).read_text().splitlines()]):
-                tried.append({**attempt, "batch": b["batch"]})
-                values += rows
-    _write_batches()
+    listed, tried, values = [], [], []
+    for b in ledger():
+        row = _row(b) | {"dollars": ""}
+        if b["raw"]:
+            facts, lines = _taken(b)
+            got = graded(b, facts, lines)
+            row["dollars"] = f"{_dollars(b, facts, [a for a, _ in got]):.6f}"
+            tried += [{**a, "batch": b["batch"]} for a, _ in got]
+            values += [r for _, rows in got for r in rows]
+        listed.append(row)
+    _write(paths.OUTPUTS / "batches.csv", _csv(BATCHES, listed))
     _write(paths.OUTPUTS / "answers.csv", _csv(ANSWERS, values))
     _write(paths.OUTPUTS / "attempts.csv", _csv(ATTEMPTS, tried))
 
 
 def notes() -> dict[str, str]:
-    """{context: its note} for the passed answers that say something there, once no context is open."""
-    if any(open_contexts(m) for m in MODELS) or waiting():
+    """{context: its note} for the passed answers that say something there, once every context is closed."""
+    registration.check()
+    if unclosed() or waiting():
         raise SystemExit("contexts are still open: read the notes when none is")
+    _own_store()  # without the replies there are no notes to read
     want = {(a["batch"], a["context"]) for a in attempts() if a["note"] == "some"}
-    out = {}
-    for b in sent():
-        read = providers.READ[MODELS[b["model"]]["provider"]]
-        for x in _raw(b["batch"]).read_text().splitlines():
-            r = read(json.loads(x))
-            if (b["batch"], r["context"]) in want:
-                out[r["context"]] = note(r["text"])
+    records = ((b["batch"], _read(b, x)) for b in sent() for x in _taken(b)[1])
+    out = {r["context"]: note(r["text"]) for batch, r in records if r and (batch, r["context"]) in want}
+    if set(out) != {c for _, c in want} or not all(out.values()):
+        raise SystemExit("outputs/attempts.csv marks notes that the replies do not hold")
     return out
 
 
-def collect(model: str, api=None) -> list[str]:
+def collect(model: str, accept: bool = False, api=None) -> list[str]:
+    """Take the results of a model's finished batches. Results that do not add up are kept aside and the batch waits,
+    unless `accept` is set: then we take what we can read and hold the rest."""
     said = []
     with alone():
         for b in waiting():
             if b["model"] != model or b["batch"] is None:
                 continue
             api = api or providers.client(model)
-            try:
-                lines = api.fetch(b["batch"])
-            except providers.Incomplete as e:
-                said.append(f"{model}: {b['batch']}: {e}")
-                continue
-            if lines is None:
+            got = api.fetch(b["batch"])
+            if got is None:
                 said.append(f"{model}: {b['batch']} still runs")
                 continue
-            text = "".join(json.dumps(x) + "\n" for x in lines)
-            try:
-                graded(b, lines)
-            except SystemExit:
-                _write(_raw(f"{b['batch']}.rejected"), text)  # kept to look into; the batch stays uncollected
-                raise
+            text = "".join(json.dumps(x) + "\n" for x in (got["facts"], *got["lines"]))
+            why = trouble(b, got["facts"], got["lines"])
+            if why and not accept:
+                _write(_raw(f"{b['batch']}.refused-{sha(text)[:8]}"), text)
+                said.append(f"{model}: {b['batch']} waits, and nothing of it is taken: {why}")
+                continue
             _write(_raw(b["batch"]), text)
+            _log({"send": b["send"], "raw": sha(text)})
             rebuild()
             states = Counter(a["state"] for a in attempts() if a["batch"] == b["batch"])
             said.append(f"{model}: {b['batch']} came back with " + ", ".join(f"{n} {s}" for s, n in states.items()))
@@ -370,14 +444,15 @@ def status() -> list[str]:
     for model in MODELS:
         mine = {cid for cid, c in contexts().items() if c["model"] == model}
         rows = [a for a in attempts() if a["context"] in mine]
-        passed = sum(a["state"] == "passed" for a in rows)
-        problems = Counter(a["problem"] for a in rows if a["state"] != "passed")
         flying = sum(len(b["contexts"]) for b in waiting() if b["model"] == model)
-        line = f"{model}: {passed} of {len(mine)} passed, {flying} out, {len(open_contexts(model))} open, ${spent(model):.2f} spent"
-        out.append(line)
-        if rows:
-            told = [a for a in rows if int(a["output_tokens"] or 0)]
-            mean = lambda k: sum(int(a[k]) for a in told) / (len(told) or 1)  # noqa: E731
+        out.append(
+            f"{model}: {len(contexts_of(rows, 'passed'))} of {len(mine)} passed, {flying} out, {len(open_contexts(model))} open, "
+            f"{len(contexts_of(rows, 'held'))} held, ${spent(model):.2f} spent"
+        )
+        told = [a for a in rows if int(a["output_tokens"] or 0)]
+        if told:
+            mean = lambda k: sum(int(a[k]) for a in told) / len(told)  # noqa: E731
             out.append(f"  tokens a reply: {mean('input_tokens'):,.0f} in, {mean('output_tokens'):,.0f} out, {mean('reasoning_tokens'):,.0f} of them reasoning")
+        problems = Counter(a["problem"] for a in rows if a["state"] != "passed")
         out += [f"  {n} x {p}" for p, n in problems.most_common()]
     return out
