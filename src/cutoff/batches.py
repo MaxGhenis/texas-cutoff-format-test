@@ -29,7 +29,7 @@ import os
 import re
 from collections import Counter
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from . import paths, providers, registration
 from .answer import AnswerError, extract, forecasts
@@ -251,16 +251,26 @@ def note(text: str) -> str:
     return "" if said.strip().rstrip(".").lower() in NO_NOTE else said.strip()
 
 
+def served_by(name: str, model: str) -> bool:
+    """Whether the provider's name for the model that replied is this model's id, alone or with a date after it."""
+    m = re.fullmatch(re.escape(MODELS[model]["id"]) + r"(?:-(\d{4}-\d{2}-\d{2}|\d{8}))?", name)
+    if not m or not m[1]:
+        return bool(m)
+    try:
+        return bool(date.fromisoformat(m[1]))
+    except ValueError:
+        return False
+
+
 def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
     """One attempt's row, and its answer rows when it passes."""
     state, problem, said, rows = "none", record["problem"], "", []
     if record["state"] == "cut":
         state = "failed"
     elif record["state"] == "answer":
-        want = MODELS[context["model"]]["id"]
         keys = KEYS if context["cell"] == "all" else (context["cell"],)
         try:
-            if not re.fullmatch(re.escape(want) + r"(-\d{4}-?\d{2}-?\d{2})?", record["served"]):
+            if not served_by(record["served"], context["model"]):
                 raise AnswerError("another model served the reply")
             values = forecasts(record["text"], keys)
             state, said = "passed", "some" if note(record["text"]) else "none"

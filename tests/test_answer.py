@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 
 import pytest
-from hypothesis import given
+from hypothesis import given, settings
 from hypothesis import strategies as st
 from mock import answer, fenced
 
-from cutoff.answer import AnswerError, forecasts
+from cutoff.answer import AnswerError, extract, forecasts
 from cutoff.jump import BINARY, KEYS, QUESTIONS
 
 SENATE = "senate_dem_share"
@@ -31,6 +31,12 @@ def test_the_last_block_that_holds_nodes_counts():
     assert got["ercot_pause_lifted", "dem_44.0"] == 0.7
 
 
+@pytest.mark.parametrize("ends", [("\n", "\n"), ("\n", "\r\n"), ("\r\n", "\n"), ("\r\n", "\r\n"), ("\r", "\r")])
+def test_line_endings_do_not_change_which_block_counts(ends):
+    early, late = (fenced(answer(p=p)).replace("\n", end) for p, end in zip((0.1, 0.9), ends))
+    assert forecasts(early + ends[0] + late, KEYS)["ercot_pause_lifted", "dem_44.0"] == 0.9
+
+
 def test_an_answer_without_a_fence_is_read_from_its_braces():
     assert forecasts("MOCK " + json.dumps(answer()) + " MOCK", KEYS)
 
@@ -39,6 +45,16 @@ def test_trailing_commas_and_extra_keys_pass():
     text = fenced(answer(extra_key={"p": 2})).replace('"sources": []\n', '"sources": [],\n')
     assert ",\n  }" in text
     assert forecasts(text, KEYS)
+
+
+def test_only_a_comma_after_a_value_is_dropped_and_strings_stay_as_written():
+    text = fenced(answer())
+    broken = text.replace('"sources": []', '"sources": ["MOCK, ]",\n ]')
+    assert extract(broken)["nodes"][SENATE]["sources"] == ["MOCK, ]"]
+    for end in ('"a",', "1 ,", "true,", "[],", "{},", "null,\n"):
+        assert forecasts(text.replace('"sources": []', f'"sources": [{end}]'), KEYS)
+    for bad in ("[,]", "[1,,]", "[,1]"):
+        fails(text.replace('"sources": []', f'"sources": {bad}'), match="does not parse")
 
 
 def test_a_one_share_answer_needs_only_its_own_share():
@@ -60,7 +76,9 @@ def test_a_probability_must_lie_from_0_to_1(bad):
 
 
 def test_nan_and_infinity_fail():
-    fails(fenced(answer(p=0.4)).replace("0.4", "NaN"), match="no number")
+    for name in ("NaN", "Infinity", "-Infinity"):  # anywhere, since none of them is JSON
+        fails(fenced(answer(p=0.4)).replace("0.4", name), match="does not parse")
+        fails(fenced(answer(extra=0.25)).replace("0.25", name), match="does not parse")
     for big in ("1e999", "9" * 501):
         fails(fenced(answer(p=0.4)).replace("0.4", big), match="out of range")
 
@@ -91,6 +109,7 @@ def test_text_that_holds_no_answer_fails_and_raises_nothing_else(text):
 
 
 @given(st.text(max_size=200))
+@settings(deadline=None)
 def test_any_text_passes_or_fails_cleanly(text):
     try:
         forecasts(text, KEYS)
@@ -99,6 +118,7 @@ def test_any_text_passes_or_fails_cleanly(text):
 
 
 @given(st.sampled_from(BINARY), st.sampled_from(KEYS), st.floats(0, 1))
+@settings(deadline=None)
 def test_each_number_lands_on_its_own_question_and_share(q, k, p):
     got = forecasts(fenced(answer(p=lambda a, b: p if (a, b) == (q, k) else 0.5)), KEYS)
     assert got.pop((q, k)) == p

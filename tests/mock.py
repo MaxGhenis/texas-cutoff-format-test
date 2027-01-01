@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from cutoff import batches, design
+from cutoff import batches, design, registration
 from cutoff.answer import QUANTILE_KEYS
 from cutoff.jump import BINARY, KEYS, QUESTIONS
 
@@ -80,3 +80,14 @@ class API:
 def keys_of(context: str):
     cell = batches.contexts()[context]["cell"]
     return KEYS if cell == "all" else (cell,)
+
+
+def run_study(monkeypatch, script=None):
+    """Fill the output tables through the MOCK provider, skipping the registration and prompt files."""
+    monkeypatch.setattr(registration, "check", lambda: None)
+    monkeypatch.setattr(batches, "prompt_text", lambda prompt, digest: "MOCK")
+    for model in design.MODELS:
+        api = API(model, script)
+        while batches.choose(model):
+            batches.send(model, 1e6, "MOCK-org", None, api)
+            batches.collect(model, api)

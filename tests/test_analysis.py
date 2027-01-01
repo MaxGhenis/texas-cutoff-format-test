@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from mock import API, answer, fenced, keys_of
+from mock import API, answer, fenced, keys_of, run_study
 from scipy import stats
 
 from cutoff import analysis as A
@@ -129,6 +129,20 @@ def test_a_spread_that_is_only_rounding_counts_as_none():
     assert A.summarize(just_inside, 5.0)["p_equivalence"] == 1
     just_off_zero = [k * 1e-14 for k in range(16)]
     assert A.summarize(just_off_zero, 5.0)["p_zero"] == 1
+
+
+@pytest.mark.parametrize("x", [[2e-10] * 15 + [1.46e-8], [0.005] * 15 + [0.006], [4.99] * 15 + [5.02], [-4.995] * 15 + [-5.001]])
+def test_a_real_spread_is_tested_however_small(x):
+    got, x = A.summarize(x, 5.0), np.round(x, 9)
+    assert got["p_zero"] == pytest.approx(stats.ttest_1samp(x, 0).pvalue)
+    sides = stats.ttest_1samp(x, -5, alternative="greater").pvalue, stats.ttest_1samp(x, 5, alternative="less").pvalue
+    assert got["p_equivalence"] == pytest.approx(max(sides))
+
+
+@pytest.mark.parametrize("gap, zero, equivalent", [(0, 1, 0), (0.1, 0, 0), (-4.9, 0, 0), (5, 0, 1), (-5, 0, 1), (5.1, 0, 1)])
+def test_a_gap_that_every_file_shares_passes_inside_its_bound_and_fails_on_it(gap, zero, equivalent):
+    got = A.summarize([gap] * 16, 5.0)
+    assert (got["mean"], got["se"], got["p_zero"], got["p_equivalence"]) == (gap, 0, zero, equivalent)
 
 
 def test_each_cell_is_the_mean_of_its_replicates():
@@ -251,6 +265,23 @@ def test_the_carry_over_check_is_two_sided(off, want):
     assert A.carry_over(j, "ercot_pause_lifted", "sol61", REFERENCE, 5.0)["check"] == want
 
 
+def test_the_report_says_when_the_verdict_does_not_speak_for_the_research_runs():
+    off = {"opus55": 2, "sol61": 9}
+
+    def step(q, f, m, a):
+        run = REFERENCE["runs"].get(f)
+        return run["questions"][q]["signed"] + off[m] if run and m in off else 10
+
+    data = made(step)
+    text = A.report(A.analyze(data, REFERENCE), [])
+    silent = "the closed prompts did not reproduce this model's research runs here, and the verdict does not speak for them."
+    assert text.count(f"Outside the margin: {silent}") == 2 and text.count("Within the margin.") == 2
+    assert text.count("  By file: " + ", ".join(f"{f} +9.0" for f in sources.SOL) + ".") == 2
+    del data["ercot_pause_lifted", "sol-2", "sol61", "grid"]
+    text = A.report(A.analyze(data, REFERENCE), [])
+    assert text.count(f"Incomplete, since a run's file has no grid jump: {silent}") == 1
+
+
 def test_a_missing_run_leaves_the_carry_over_check_incomplete():
     q, runs = "ercot_pause_lifted", sources.SOL[1:]
     own = {f: REFERENCE["runs"][f]["questions"][q]["signed"] for f in runs}
@@ -259,17 +290,6 @@ def test_a_missing_run_leaves_the_carry_over_check_incomplete():
     assert got["research_mean"] == pytest.approx(np.mean(list(own.values())))
     none = A.carry_over({}, q, "sol61", REFERENCE, 5.0)
     assert none["check"] == "incomplete" and none["research_mean"] is None
-
-
-def run_study(monkeypatch, script=None):
-    """Fill the output tables through the MOCK provider, skipping the registration and prompt files."""
-    monkeypatch.setattr(registration, "check", lambda: None)
-    monkeypatch.setattr(batches, "prompt_text", lambda prompt, digest: "MOCK")
-    for model in design.MODELS:
-        api = API(model, script)
-        while batches.choose(model):
-            batches.send(model, 1e6, "MOCK-org", None, api)
-            batches.collect(model, api)
 
 
 def test_the_whole_path_from_reply_to_report(monkeypatch):
@@ -333,6 +353,44 @@ def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_
 def test_the_notes_wait_until_every_context_is_closed():
     with pytest.raises(SystemExit, match="still open"):
         batches.notes()
+
+
+def test_no_reply_and_a_second_failure_leave_a_context_open(monkeypatch):
+    run_study(monkeypatch)
+    path = paths.OUTPUTS / "attempts.csv"
+    rows = path.read_text().splitlines()
+    last = rows[-1].split(",")
+    context, batch = last[0], last[1]
+    for states in (["none"] * 4, ["failed"] * 2, ["failed", "none", "failed", "none"]):
+        path.write_text("\n".join(rows[:-1] + [f"{context},{batch},{s},,,,0,0,0,0,0" for s in states]) + "\n")
+        with pytest.raises(A.NotReady, match="1 contexts are still open"):
+            A.load()
+
+
+@pytest.mark.parametrize("states", [["passed"], ["failed"], ["none"]])
+def test_nothing_follows_a_pass(monkeypatch, states):
+    run_study(monkeypatch)
+    path = paths.OUTPUTS / "attempts.csv"
+    rows = path.read_text().splitlines()
+    path.write_text("\n".join(rows + [rows[-1].replace("passed", s) for s in states]) + "\n")
+    with pytest.raises(SystemExit, match="after its context closed"):
+        A.load()
+
+
+def test_tables_that_hold_an_impossible_answer_stop_the_analysis(monkeypatch):
+    run_study(monkeypatch)
+    attempts, answers = ((paths.OUTPUTS / n).read_text() for n in ("attempts.csv", "answers.csv"))
+    p = next(x for x in answers.splitlines() if "ercot_pause_lifted" in x)
+    q = next(x for x in answers.splitlines() if "senate_dem_share" in x)
+    for old, new in ((p, p.replace("40.0,0.4", "200.0,2")), (p, p.replace("40.0,0.4", "40.0,[0.4]")), (q, q.replace("[46.0", "[56.0")), (q, q.replace("[46.0, ", "["))):
+        assert old != new
+        (paths.OUTPUTS / "answers.csv").write_text(answers.replace(old, new, 1))
+        with pytest.raises(SystemExit, match="could not have passed"):
+            A.load()
+    (paths.OUTPUTS / "answers.csv").write_text(answers)
+    (paths.OUTPUTS / "attempts.csv").write_text(attempts.replace("claude-opus-5-5", "MOCK", 1))
+    with pytest.raises(SystemExit, match="another model"):
+        A.load()
 
 
 def test_tables_that_disagree_stop_the_analysis(monkeypatch):

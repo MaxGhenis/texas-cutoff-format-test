@@ -482,6 +482,14 @@ def test_grading(model):
     assert read(state="none")[0]["state"] == "none"
 
 
+@pytest.mark.parametrize("model, name", [("opus55", "claude-opus-5-5"), ("sol61", "gpt-6.1-sol"), ("opus56", "claude-opus-5-6"), ("sol62", "gpt-6.2-sol")])
+def test_each_model_has_its_own_id(model, name):
+    assert design.MODELS[model]["id"] == name
+    assert [m for m in design.MODELS if batches.served_by(name, m)] == [model]
+    for end, want in (("-2026-12-31", True), ("-20261231", True), ("-2027-02-29", False), ("-00000000", False), ("-2026-1231", False), ("-", False), ("-mini", False)):
+        assert batches.served_by(name + end, model) is want
+
+
 def test_problems_never_quote_the_model():
     context = batches.contexts()["opus-1_opus55_grid_r1"]
     text = fenced(answer(p="MOCK SECRET")) + "MOCK SECRET"

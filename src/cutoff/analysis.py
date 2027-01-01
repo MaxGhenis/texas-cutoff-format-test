@@ -19,11 +19,12 @@ import numpy as np
 from scipy import stats
 
 from . import batches, paths, registration, sources
+from .answer import AnswerError, checked
 from .design import MARGIN, MAX_FAILED, MIN_FILES, MODELS, PAIRS, PRIMARY
 from .jump import BINARY, DIRECTION, KEYS, QUESTIONS, answer_value, jump
 
 ALPHA = 0.05
-TINY = 1e-9  # points: a spread or a gap below this is rounding
+PLACES = 9  # we test gaps rounded to a billionth of a point, so that computer rounding cannot count as a gap
 
 
 class NotReady(SystemExit):
@@ -40,8 +41,14 @@ def load(without=frozenset()) -> dict:
     still = [c for c in design if not passed[c] and failed[c] < MAX_FAILED]
     if still:
         raise NotReady(f"{len(still)} contexts are still open; the analysis runs once, when none is")
-    if max(passed.values(), default=0) > 1:
-        raise SystemExit("a context passed twice")
+    closed = Counter()  # failed answers so far, or MAX_FAILED once one has passed
+    for a in tried:
+        c = a["context"]
+        if closed[c] >= MAX_FAILED:
+            raise SystemExit("outputs/attempts.csv holds an attempt after its context closed")
+        if a["state"] == "passed" and not batches.served_by(a["served"], design[c]["model"]):
+            raise SystemExit("outputs/attempts.csv passes an answer from another model")
+        closed[c] += {"passed": MAX_FAILED, "failed": 1, "none": 0}[a["state"]]
     want = {
         (c, q, k)
         for c in passed
@@ -54,7 +61,11 @@ def load(without=frozenset()) -> dict:
     out = defaultdict(lambda: defaultdict(list))
     for r in rows:
         c, value = design[r["context"]], float(r["value"])
-        if not math.isclose(value, answer_value(r["question"], json.loads(r["raw"])), abs_tol=1e-9):
+        try:
+            raw = checked(r["question"], json.loads(r["raw"]), r["context"])
+        except (AnswerError, ValueError):
+            raise SystemExit("outputs/answers.csv holds a raw answer that could not have passed") from None
+        if not math.isclose(value, answer_value(r["question"], raw), abs_tol=1e-9):
             raise SystemExit("a value in outputs/answers.csv differs from its raw answer")
         if r["context"] in without:
             continue
@@ -73,20 +84,24 @@ def signed_jumps(data: dict) -> dict:
 
 def summarize(values, margin: float | None = None) -> dict:
     """Mean, standard error, t intervals, the two-sided p-value against zero and, with a margin, the larger
-    p-value of the two one-sided tests that the mean lies inside plus or minus the margin."""
-    x = np.asarray(list(values), dtype=float)
+    p-value of the two one-sided tests that the mean lies inside plus or minus the margin. When every value is the
+    same there is no spread to test against: a one-sided p-value is then 0 if the mean lies on the claimed side
+    of the bound, and 1 if it lies on the bound or past it."""
+    x = np.round(np.asarray(list(values), dtype=float), PLACES)
     n = len(x)
     if n < 2:
         return {"n": n, "mean": float(x.mean()) if n else None}
     mean, se, df = float(x.mean()), float(x.std(ddof=1) / math.sqrt(n)), n - 1
+    if x.min() == x.max():
+        mean, se = float(x[0]), 0.0  # exactly, since a sum can round
     out = {"n": n, "mean": mean, "se": se}
     for level in (90, 95):
         half = float(stats.t.ppf(0.5 + level / 200, df)) * se
         out[f"ci{level}"] = [mean - half, mean + half]
 
     def above(gap):  # the one-sided p-value for a gap measured in points
-        if se < TINY:  # every file gives the same number
-            return 0.0 if gap > TINY else 1.0
+        if x.min() == x.max():
+            return 0.0 if gap > 0 else 1.0
         return float(stats.t.sf(gap / se, df))
 
     out["p_zero"] = min(1.0, 2 * above(abs(mean)))
@@ -160,7 +175,7 @@ def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | Non
     out["by_file"] = each
     out["gap"] = summarize([d for f, d in by_file(j, q, (model,)).items() if f in runs])
     if margin is not None:
-        out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin + TINY else "outside"
+        out["check"] = "incomplete" if len(own) < len(runs) else "within" if round(abs(out["mean"]), PLACES) <= margin else "outside"
     return out
 
 
@@ -233,11 +248,17 @@ def report(results: dict, counts: list[dict]) -> str:
         d = r["current minus research"]
         L.append(f"- The current pair's gap minus the research pair's: {_f(d['mean'], digits)} ({_ci(d, 95, digits)}), over {d['n']} files.")
         for m, d in r["carry-over"].items():
-            held = {"within": " Within the margin.", "outside": " Outside the margin.", "incomplete": " Incomplete: a run's file has no grid jump."}.get(d.get("check"), "")
+            silent = "the closed prompts did not reproduce this model's research runs here, and the verdict does not speak for them."
+            held = {
+                "within": " Within the margin.",
+                "outside": f" Outside the margin: {silent}",
+                "incomplete": f" Incomplete, since a run's file has no grid jump: {silent}",
+            }.get(d.get("check"), "")
             L.append(
                 f"- Carry-over, {MODELS[m]['id']}: grid minus the research runs' own jump, over {d['n']} files: "
                 f"{_f(d['mean'], digits)} ({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
             )
+            L.append("  By file: " + (", ".join(f"{f} {_f(x, digits)}" for f, x in d["by_file"].items()) or "none") + ".")
             L.append(f"  Alone minus grid on those runs' files: {_f(d['gap']['mean'], digits)} ({_ci(d['gap'], 95, digits)}), over {d['gap']['n']} files.")
         L.append("")
     L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed three times | Failed attempts | No reply |", "|---|---|---|---|---|---|---|"]
