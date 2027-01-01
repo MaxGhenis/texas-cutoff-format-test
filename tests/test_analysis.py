@@ -8,7 +8,7 @@ from collections import defaultdict
 
 import numpy as np
 import pytest
-from hypothesis import given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from mock import API, answer, fenced, keys_of, run_study
 from scipy import stats
@@ -76,9 +76,11 @@ def test_the_verdict_follows_the_two_adjusted_p_values():
 
 
 @settings(max_examples=50, deadline=None)
+@example([0, 0.002, 0.00400000049])
+@example([4e-10] * 8 + [1.1e-9] * 8)
 @given(st.lists(st.floats(-50, 50), min_size=3, max_size=16).filter(lambda x: np.std(x) > 1e-3))
 def test_summaries_match_scipy(x):
-    got = A.summarize(x, 5.0)
+    got, x = A.summarize(x, 5.0), [round(v, 9) for v in x]  # the README's rounding
     t = stats.ttest_1samp(x, 0)
     assert got["p_zero"] == pytest.approx(t.pvalue, abs=1e-9)
     assert got["ci95"] == pytest.approx(list(t.confidence_interval(0.95)))
@@ -270,10 +272,13 @@ def test_carry_over_compares_each_runs_own_file_and_model():
             assert d.get("check") == ("within" if q in design.PRIMARY else None)
 
 
-@pytest.mark.parametrize("off, want", [(5, "within"), (-5, "within"), (5.01, "outside"), (-6, "outside")])
+@pytest.mark.parametrize("off, want", [(5, "within"), (-5, "within"), (5.01, "outside"), (-6, "outside"), (5.000000001, "outside")])
 def test_the_carry_over_check_is_two_sided(off, want):
     j = {("ercot_pause_lifted", f, "sol61", "grid"): REFERENCE["runs"][f]["questions"]["ercot_pause_lifted"]["signed"] + off for f in sources.SOL}
     assert A.carry_over(j, "ercot_pause_lifted", "sol61", REFERENCE, 5.0)["check"] == want
+    if off == 5:  # one run a billionth past the margin takes the mean past it
+        j["ercot_pause_lifted", "sol-1", "sol61", "grid"] += 1e-9
+        assert A.carry_over(j, "ercot_pause_lifted", "sol61", REFERENCE, 5.0)["check"] == "outside"
 
 
 def test_the_report_says_when_the_verdict_does_not_speak_for_the_research_runs():
@@ -411,6 +416,17 @@ def test_tables_that_hold_an_impossible_answer_stop_the_analysis(monkeypatch):
     (paths.OUTPUTS / "answers.csv").write_text(answers)
     (paths.OUTPUTS / "attempts.csv").write_text(attempts.replace("claude-opus-5-5", "MOCK", 1))
     with pytest.raises(SystemExit, match="another model"):
+        A.load()
+
+
+def test_the_analysis_computes_from_the_raw_answers(monkeypatch):
+    run_study(monkeypatch)
+    path, before = paths.OUTPUTS / "answers.csv", A.load()
+    kept = path.read_text()
+    path.write_text(kept.replace(",40.0,0.4", ",40.0000000001,0.4"))
+    assert A.load() == before
+    path.write_text(kept.replace(",40.0,0.4", ",40.00000001,0.4", 1))
+    with pytest.raises(SystemExit, match="differs from its raw answer"):
         A.load()
 
 

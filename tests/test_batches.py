@@ -126,7 +126,7 @@ def test_a_model_with_no_grid_answer_goes_no_further():
         send("sol61", api)
 
 
-@pytest.mark.parametrize("said, want", [(None, ""), ("none", ""), (" None. ", ""), ("N/A", ""), ("MOCK: I know a count", "MOCK: I know a count"), (["MOCK"], '["MOCK"]')])
+@pytest.mark.parametrize("said, want", [(None, ""), ("none", ""), (" None. ", ""), ("", ""), ("N/A", "N/A"), ("MOCK: I know a count", "MOCK: I know a count"), (["MOCK"], '["MOCK"]')])
 def test_a_note_says_something_or_nothing(said, want):
     context = batches.contexts()["opus-1_opus55_grid_r1"]
     text = fenced(answer(notes=said))

@@ -7,7 +7,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from mock import answer, fenced
 
-from cutoff.answer import AnswerError, extract, forecasts
+from cutoff.answer import AnswerError, forecasts
 from cutoff.jump import BINARY, KEYS, QUESTIONS
 
 SENATE = "senate_dem_share"
@@ -25,36 +25,35 @@ def test_a_complete_answer_gives_a_number_for_every_question_and_share():
     assert got[SENATE, "dem_44.0"] == [46, 49, 50, 51, 54]
 
 
-def test_the_last_block_that_holds_nodes_counts():
-    early, late = fenced(answer(p=0.2)), fenced(answer(p=0.7))
-    got = forecasts(early + "\n" + late + "\n```text\nMOCK\n```", KEYS)
-    assert got["ercot_pause_lifted", "dem_44.0"] == 0.7
+TWO = answer(p=0.1), answer(p=0.9, notes="MOCK: I know a result")
 
 
-@pytest.mark.parametrize("ends", [("\n", "\n"), ("\n", "\r\n"), ("\r\n", "\n"), ("\r\n", "\r\n"), ("\r", "\r")])
-def test_line_endings_do_not_change_which_block_counts(ends):
-    early, late = (fenced(answer(p=p)).replace("\n", end) for p, end in zip((0.1, 0.9), ends))
-    assert forecasts(early + ends[0] + late, KEYS)["ercot_pause_lifted", "dem_44.0"] == 0.9
+@pytest.mark.parametrize("fences", [("```json", "```json"), ("```json", "``` json"), ("```json", "~~~json"), ("```json", "```json title=MOCK"), ("", "")])
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_a_reply_that_holds_two_answers_fails_and_neither_is_picked(fences, end):
+    text = "\n".join(f"{f}\n{json.dumps(a)}\n{f[:3]}" for f, a in zip(fences, TWO)).replace("\n", end)
+    fails(text, match="one JSON object")
+
+
+@pytest.mark.parametrize("fence", ["```json", "``` json", "~~~", "````", ""])
+@pytest.mark.parametrize("end", ["\n", "\r\n", "\r"])
+def test_one_answer_reads_the_same_in_any_fence(fence, end):
+    one = json.dumps(answer(p=0.9, extra="MOCK ``` and ~~~"), indent=1)
+    got = forecasts(f"MOCK text\n{fence}\n{one}\n{fence[:4]}\nMOCK".replace("\n", end), KEYS)
+    assert got["ercot_pause_lifted", "dem_44.0"] == 0.9
 
 
 def test_an_answer_without_a_fence_is_read_from_its_braces():
     assert forecasts("MOCK " + json.dumps(answer()) + " MOCK", KEYS)
 
 
-def test_trailing_commas_and_extra_keys_pass():
-    text = fenced(answer(extra_key={"p": 2})).replace('"sources": []\n', '"sources": [],\n')
-    assert ",\n  }" in text
+def test_extra_keys_pass_and_nothing_is_repaired():
+    text = fenced(answer(extra_key={"p": 2}))
     assert forecasts(text, KEYS)
-
-
-def test_only_a_comma_after_a_value_is_dropped_and_strings_stay_as_written():
-    text = fenced(answer())
-    broken = text.replace('"sources": []', '"sources": ["MOCK, ]",\n ]')
-    assert extract(broken)["nodes"][SENATE]["sources"] == ["MOCK, ]"]
-    for end in ('"a",', "1 ,", "true,", "[],", "{},", "null,\n"):
-        assert forecasts(text.replace('"sources": []', f'"sources": [{end}]'), KEYS)
-    for bad in ("[,]", "[1,,]", "[,1]"):
-        fails(text.replace('"sources": []', f'"sources": {bad}'), match="does not parse")
+    for bad in ('"sources": [1,]', '"sources": [,]', '"sources": [1\u00a0]', "'sources': []", '"sources": [],'):
+        fails(text.replace('"sources": []', bad), match="one JSON object")
+    fails("MOCK {note} " + text, match="one JSON object")
+    fails(text + " MOCK }", match="one JSON object")
 
 
 def test_a_one_share_answer_needs_only_its_own_share():
@@ -77,15 +76,24 @@ def test_a_probability_must_lie_from_0_to_1(bad):
 
 def test_nan_and_infinity_fail():
     for name in ("NaN", "Infinity", "-Infinity"):  # anywhere, since none of them is JSON
-        fails(fenced(answer(p=0.4)).replace("0.4", name), match="does not parse")
-        fails(fenced(answer(extra=0.25)).replace("0.25", name), match="does not parse")
+        fails(fenced(answer(p=0.4)).replace("0.4", name), match="one JSON object")
+        fails(fenced(answer(extra=0.25)).replace("0.25", name), match="one JSON object")
     for big in ("1e999", "9" * 501):
         fails(fenced(answer(p=0.4)).replace("0.4", big), match="out of range")
 
 
 def test_a_reply_too_long_or_deep_to_read_fails_cleanly():
-    fails(fenced(answer(p=0.4)).replace("0.4", "9" * 5000), match="does not parse")
-    fails('{"nodes": ' + "[" * 200_000 + "]" * 200_000 + "}", match="does not parse")
+    fails(fenced(answer(p=0.4)).replace("0.4", "9" * 5000), match="one JSON object")
+    fails('{"nodes": ' + "[" * 200_000 + "]" * 200_000 + "}", match="one JSON object")
+
+
+def test_broken_text_is_refused_at_once():
+    import time
+
+    start = time.process_time()
+    for bad in ('{"nodes": "' + '\\"' * 200_000 + "}", "{" * 200_000 + "}", '{"a": ' * 50_000 + "}", "{" + "```" * 200_000 + "}"):
+        fails(bad)
+    assert time.process_time() - start < 5
 
 
 def test_a_key_named_twice_fails_wherever_it_stands():

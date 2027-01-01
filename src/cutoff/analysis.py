@@ -57,12 +57,13 @@ def load(without=frozenset()) -> dict:
         raise SystemExit("outputs/answers.csv does not hold exactly the passed contexts' answers")
     out = defaultdict(lambda: defaultdict(list))
     for r in rows:
-        c, value = design[r["context"]], float(r["value"])
+        c = design[r["context"]]
         try:
             raw = checked(r["question"], json.loads(r["raw"]), r["context"])
         except (AnswerError, ValueError):
             raise SystemExit("outputs/answers.csv holds a raw answer that could not have passed") from None
-        if not math.isclose(value, answer_value(r["question"], raw), abs_tol=1e-9):
+        value = answer_value(r["question"], raw)
+        if not math.isclose(float(r["value"]), value, rel_tol=0, abs_tol=1e-9):
             raise SystemExit("a value in outputs/answers.csv differs from its raw answer")
         if r["context"] in without:
             continue
@@ -88,7 +89,7 @@ def summarize(values, margin: float | None = None) -> dict:
     n = len(x)
     if n < 2:
         return {"n": n, "mean": float(x.mean()) if n else None}
-    mean, se, df = float(x.mean()), float(x.std(ddof=1) / math.sqrt(n)), n - 1
+    mean, se, df = math.fsum(x) / n, float(x.std(ddof=1) / math.sqrt(n)), n - 1
     if x.min() == x.max():
         mean, se = float(x[0]), 0.0  # exactly, since a sum can round
     out = {"n": n, "mean": mean, "se": se}
@@ -124,7 +125,7 @@ def verdict(p_zero: float, p_equivalence: float) -> str:
 
 
 def by_file(j: dict, q: str, models, pick=lambda a, g: a - g) -> dict[str, float]:
-    """{file: the models' mean of pick(alone jump, grid jump)}, for the files where every model has both jumps."""
+    """{file: the models' mean of pick(alone jump, grid jump)}, for the files where each of these models has both jumps."""
     out = {}
     for f in sources.LABELS:
         pairs = [(j.get((q, f, m, "alone")), j.get((q, f, m, "grid"))) for m in models]
@@ -172,7 +173,7 @@ def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | Non
     out["by_file"] = each
     out["own files"] = compare({k: v for k, v in j.items() if k[1] in runs}, q, (model,))
     if margin is not None:
-        out["check"] = "incomplete" if len(own) < len(runs) else "within" if round(abs(out["mean"]), PLACES) <= margin else "outside"
+        out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin else "outside"
     return out
 
 

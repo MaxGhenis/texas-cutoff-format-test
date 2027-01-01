@@ -1,24 +1,19 @@
 """Read one answer's forecasts out of the text a model returned.
 
-The answer is the last fenced block that holds "nodes", or the text from its first "{" to its last "}"
-when no block does. Windows line endings count as plain ones. We parse the answer as written. If that fails,
-we drop each comma that follows a value and stands before a closing bracket, and parse once more. An object
-that names a key twice fails, and so does `NaN` or `Infinity`, which JSON lacks. The answer passes when it
-gives a number for every question at every share its prompt asked for: a probability from 0 to 1, or five
-Talarico quantiles that never decrease and stay within 30 to 70. Anything else in the answer, such as an extra
-key, is ignored. The rule is the same in both arms.
+The answer is the text from the reply's first "{" to its last "}", read as one JSON object by Python's `json`
+module. We repair nothing: a reply that holds two objects, a stray brace or broken JSON fails, and we ask again.
+An object that names a key twice fails, and so does `NaN` or `Infinity`, which JSON lacks. The answer passes when
+it gives a number for every question at every share its prompt asked for: a probability from 0 to 1, or five
+Talarico quantiles that never decrease and stay within 30 to 70. Anything else in it, such as an extra key, is
+ignored. The rule is the same in both arms.
 """
 
 from __future__ import annotations
 
 import json
-import re
 
 from .jump import BINARY, KEYS, QUANTILES, QUESTIONS, SENATE_BOUNDS
 
-FENCE = re.compile(r"```[a-zA-Z]*[ \t]*\n(.*?)```", re.S)
-# A string, with any trailing comma after it, or the end of another value and its trailing comma.
-TRAILING_COMMA = re.compile(r'("(?:[^"\\]|\\.)*")(?:\s*,(?=\s*[}\]]))?|([}\]0-9a-z])\s*,(?=\s*[}\]])', re.S)
 QUANTILE_KEYS = tuple(f"p{round(q * 100):02d}" for q in QUANTILES)
 
 
@@ -37,30 +32,16 @@ def _no_constant(name: str):
     raise ValueError(name)
 
 
-def _load(text: str):
+def extract(text: str) -> dict:
+    start, end = text.find("{"), text.rfind("}")
+    if not 0 <= start < end:
+        raise AnswerError("no JSON object")
     try:
-        return json.loads(text, object_pairs_hook=_unique, parse_constant=_no_constant)
+        return json.loads(text[start : end + 1], object_pairs_hook=_unique, parse_constant=_no_constant)
     except AnswerError:
         raise
-    except (ValueError, RecursionError):  # not JSON, a number too long to read, or nested too deep
-        return None
-
-
-def extract(text: str) -> dict:
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    blocks = [b for b in FENCE.findall(text) if '"nodes"' in b]
-    if blocks:
-        body = blocks[-1]
-    elif "{" in text and "}" in text:
-        body = text[text.index("{") : text.rindex("}") + 1]
-    else:
-        raise AnswerError("no JSON object")
-    obj = _load(body)
-    if obj is None:
-        obj = _load(TRAILING_COMMA.sub(lambda m: m[1] or m[2], body))
-    if not isinstance(obj, dict):
-        raise AnswerError("the JSON does not parse as an object")
-    return obj
+    except (ValueError, RecursionError):  # not one JSON object, a number too long to read, or nested too deep
+        raise AnswerError("the reply does not hold one JSON object") from None
 
 
 def _number(x, lo: float, hi: float, where: str) -> float:

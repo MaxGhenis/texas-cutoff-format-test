@@ -1,8 +1,9 @@
 """A second analysis, written from README.md and not from analysis.py, over one MOCK study with every complication.
 
 It reads the same CSV tables and fits its own lines with numpy's polyfit. The study differs by model, file,
-question and arm. One reply gets lost, one replicate fails three times, and one file loses both answers at one
-share on one model. Both analyses must agree on every number, and the report must print the right one in each place.
+question and arm. One reply gets lost, one replicate fails three times, and each pair loses a different file, whose
+answers at one share on one model all fail. Both analyses must agree on every number, and every line of the report
+must print what this file computes. Nothing here takes a number from the analysis it checks.
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ GAP = {(ERCOT, "opus55"): -14, (ERCOT, "sol61"): -8, (SESSION, "opus55"): 1, (SE
        (ERCOT, "opus56"): 1, (ERCOT, "sol62"): 0, (SESSION, "opus56"): -1, (SESSION, "sol62"): -2.4}  # fmt: skip
 LOST = "sol-4_opus56_grid_r1"
 EXHAUSTED = "sol-2_sol61_alone_530_r2"
-MISSING = ("opus-3_sol62_alone_470_r1", "opus-3_sol62_alone_470_r2")
+MISSING = ("opus-3_sol62_alone_470_r1", "opus-3_sol62_alone_470_r2", "sol-5_sol61_alone_440_r1", "sol-5_sol61_alone_440_r2")
 
 
 def study(monkeypatch):
@@ -98,17 +99,21 @@ def second_analysis():
     return J, table
 
 
-def check(got, x, margin=None):
-    """One summary against scipy's own one-sample tests."""
-    x = np.array(x)
+def sample(x, margin=None):
+    """One sample's summary from scipy's own tests, once each gap is rounded to a billionth of a point."""
+    x = np.array([round(float(v), 9) for v in x])
     test = stats.ttest_1samp(x, 0)
-    assert got["n"] == len(x) and got["mean"] == pytest.approx(x.mean(), abs=1e-7) and got["se"] == pytest.approx(stats.sem(x), abs=1e-7)
-    for level in (90, 95):
-        assert got[f"ci{level}"] == pytest.approx(list(test.confidence_interval(level / 100)), abs=1e-7)
-    assert got["p_zero"] == pytest.approx(test.pvalue, rel=1e-5, abs=1e-12)
+    out = {"n": len(x), "mean": x.mean(), "se": stats.sem(x), "p_zero": test.pvalue}
+    out |= {f"ci{level}": list(test.confidence_interval(level / 100)) for level in (90, 95)}
     if margin:
         both = stats.ttest_1samp(x, -margin, alternative="greater").pvalue, stats.ttest_1samp(x, margin, alternative="less").pvalue
-        assert got["p_equivalence"] == pytest.approx(max(both), rel=1e-5, abs=1e-12)
+        out["p_equivalence"] = max(both)
+    return out
+
+
+def check(got, want):
+    for k, v in want.items():
+        assert got[k] == pytest.approx(v, rel=1e-5, abs=1e-9 if k != "p_zero" else 1e-12), k
 
 
 def holm(a, b):
@@ -124,59 +129,62 @@ def test_two_analyses_agree_and_the_report_prints_the_right_numbers(monkeypatch)
     say = lambda x, q: f"{x:+.3f}" if q == SENATE else f"{x:+.1f}"  # noqa: E731
     span = lambda d, q, level=95: f"{say(d[f'ci{level}'][0], q)} to {say(d[f'ci{level}'][1], q)}"  # noqa: E731
     sections = {q: text[text.index(f"## `{q}`") :].split("\n## ")[0] for q in SIGN}
-    seen = {}
+    gaps, seen = {}, {}
     for q in SIGN:
-        margin = None if q == SENATE else 5
         groups = [(got[q]["pairs"][p], PAIR[p], f"{p} pair") for p in PAIR] + [(got[q]["models"][m], (m,), NAME[m]) for m in NAME]
         for d, models, title in groups:
             rows = table(q, models)
-            assert len(rows) == (15 if "sol62" in models else 16)
-            grid, alone, gap, between = np.array(list(rows.values())).T
-            check(d["grid"], grid)
-            check(d["alone"], alone)
-            check(d["gap"], gap, margin if len(models) == 2 else None)
-            line = f"| {title} | {len(gap)} | {say(grid.mean(), q)} | {say(alone.mean(), q)} | {say(gap.mean(), q)} | {span(d['gap'], q)} |"
-            assert line in sections[q]
-            if len(models) == 2:
+            assert len(rows) == (15 if {"sol61", "sol62"} & set(models) else 16)
+            columns = list(zip(*rows.values()))
+            grid, alone = sample(columns[0]), sample(columns[1])
+            gap = sample(columns[2], 5 if q != SENATE and len(models) == 2 else None)
+            between = sample(columns[3]) if len(models) == 2 else None
+            for k, want in (("grid", grid), ("alone", alone), ("gap", gap)):
+                check(d[k], want)
+            assert f"| {title} | {gap['n']} | {say(grid['mean'], q)} | {say(alone['mean'], q)} | {say(gap['mean'], q)} | {span(gap, q)} |" in sections[q]
+            if between:
+                gaps[title, q] = gap
                 check(d["second minus first"], between)
                 one, two = (NAME[m] for m in models)
-                assert f"- {two}'s gap minus {one}'s: {say(between.mean(), q)} ({span(d['second minus first'], q)}), over {len(gap)} files." in sections[q]
+                assert f"- {two}'s gap minus {one}'s: {say(between['mean'], q)} ({span(between, q)}), over {gap['n']} files." in sections[q]
         new, old = table(q, PAIR["current"]), table(q, PAIR["research"])
-        change = [new[f][2] - old[f][2] for f in new]
-        d = got[q]["current minus research"]
-        check(d, change)
-        assert f"- The current pair's gap minus the research pair's: {say(np.mean(change), q)} ({span(d, q)}), over 15 files." in sections[q]
+        change = sample([new[f][2] - old[f][2] for f in FILES if f in new and f in old])
+        check(got[q]["current minus research"], change)
+        assert f"- The current pair's gap minus the research pair's: {say(change['mean'], q)} ({span(change, q)}), over 14 files." in sections[q]
         for m, family in (("opus55", "opus"), ("sol61", "sol")):
             runs = [f for f in FILES if f in own and f.startswith(family)]
             theirs = [own[f]["questions"][q]["signed"] for f in runs]
-            off = [J[q, m, "grid", f] - t for f, t in zip(runs, theirs)]
-            d = got[q]["carry-over"][m]
+            each = [J[q, m, "grid", f] - t for f, t in zip(runs, theirs)]
+            whole = [f for f in runs if None not in (J[q, m, "alone", f], J[q, m, "grid", f])]
+            assert len(runs) == 6 and len(whole) == (6 if m == "opus55" else 5)
+            arms = {arm: [J[q, m, arm, f] for f in whole] for arm in ("grid", "alone")}
+            grid, alone, gap = map(sample, (arms["grid"], arms["alone"], np.subtract(arms["alone"], arms["grid"])))
+            off, d = sample(each), got[q]["carry-over"][m]
             check(d, off)
-            grid, alone = ([J[q, m, arm, f] for f in runs] for arm in ("grid", "alone"))
-            gap = np.subtract(alone, grid)
-            for name, x in (("grid", grid), ("alone", alone), ("gap", gap)):
-                check(d["own files"][name], x)
-            assert d["by_file"] == pytest.approx(dict(zip(runs, off))) and len(runs) == 6
-            assert f"- Carry-over, {NAME[m]}: grid minus the research runs' own jump, over 6 files: {say(np.mean(off), q)} ({span(d, q)}), against a mean research jump of {say(np.mean(theirs), q)}." in sections[q]
-            assert "  By file: " + ", ".join(f"{f} {say(x, q)}" for f, x in zip(runs, off)) + "." in sections[q]
-            assert f"  On the 6 of those files where both arms are complete: grid {say(np.mean(grid), q)}, alone {say(np.mean(alone), q)}, alone minus grid {say(gap.mean(), q)} ({span(d['own files']['gap'], q)})." in sections[q]
-            if margin:
-                assert d["check"] == ("within" if abs(np.mean(off)) <= 5 else "outside")
-    for name, models in PAIR.items():
-        raw = {q: got[q]["pairs"][name]["gap"] for q in (ERCOT, SESSION)}
+            for k, want in (("grid", grid), ("alone", alone), ("gap", gap)):
+                check(d["own files"][k], want)
+            assert d["by_file"] == pytest.approx(dict(zip(runs, each)))
+            assert f"- Carry-over, {NAME[m]}: grid minus the research runs' own jump, over 6 files: {say(off['mean'], q)} ({span(off, q)}), against a mean research jump of {say(np.mean(theirs), q)}." in sections[q]
+            assert "  By file: " + ", ".join(f"{f} {say(x, q)}" for f, x in zip(runs, each)) + "." in sections[q]
+            assert f"  On the {len(whole)} of those files where both arms are complete: grid {say(grid['mean'], q)}, alone {say(alone['mean'], q)}, alone minus grid {say(gap['mean'], q)} ({span(gap, q)})." in sections[q]
+            if q != SENATE:
+                assert d["check"] == ("within" if abs(off["mean"]) <= 5 else "outside")
+    for name in PAIR:
+        raw = {q: gaps[f"{name} pair", q] for q in (ERCOT, SESSION)}
         zero, same = (dict(zip(raw, holm(*(d[k] for d in raw.values())))) for k in ("p_zero", "p_equivalence"))
         for q, d in raw.items():
-            assert (d["p_zero_holm"], d["p_equivalence_holm"]) == pytest.approx((zero[q], same[q]))
+            mine = got[q]["pairs"][name]["gap"]
+            assert (mine["p_zero_holm"], mine["p_equivalence_holm"]) == pytest.approx((zero[q], same[q]), rel=1e-5)
             word = {(1, 1): "different, by less than the margin", (1, 0): "different", (0, 1): "equivalent", (0, 0): "unresolved"}[zero[q] < 0.05, same[q] < 0.05]
             seen[name, q] = word
-            assert d["verdict"] == word
+            assert mine["verdict"] == word
             line = f"Verdict for the {name} pair: **{word}** (Holm-adjusted p against zero {zero[q]:.3f}, for equivalence within 5 points {same[q]:.3f}; 90% interval {span(d, q, 90)})."
             assert line in sections[q]
         printed = [f"{raw[q]['p_zero']:.3f}" != f"{zero[q]:.3f}" for q in raw]
         assert any(printed) or name == "research"  # the study can tell an adjusted p-value from a raw one
     assert seen == {("research", ERCOT): "different", ("research", SESSION): "equivalent", ("current", ERCOT): "equivalent", ("current", SESSION): "different, by less than the margin"}
-    assert got[ERCOT]["pairs"]["current"]["lacking"] == {"opus-3": ["sol62 alone dem_47.0"]}
+    assert [got[ERCOT]["pairs"][p]["lacking"] for p in PAIR] == [{"sol-5": ["sol61 alone dem_44.0"]}, {"opus-3": ["sol62 alone dem_47.0"]}]
     for m in NAME:
-        bad = {"sol61": (1, 3), "sol62": (2, 6)}.get(m, (0, 0))
+        bad = {"sol61": (3, 9), "sol62": (2, 6)}.get(m, (0, 0))
         assert f"| {m} | grid | 32 | 32 | 0 | 0 | {int(m == 'opus56')} |" in text
         assert f"| {m} | alone | 192 | {192 - bad[0]} | {bad[0]} | {bad[1]} | 0 |" in text

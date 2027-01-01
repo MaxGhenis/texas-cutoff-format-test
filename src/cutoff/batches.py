@@ -46,7 +46,7 @@ ANSWERS = ("context", "question", "cell", "value", "raw")
 FRAMING = 1000  # tokens: more than a provider adds around one message
 NO_BATCH = "none"  # a broken send that a person found to have made no batch
 FIRST_BATCH_PASS = 12  # of 14, at least one of them from the grid arm
-NO_NOTE = ("", "none", "n/a", "null")  # notes that say nothing, in lower case and without a full stop
+NO_NOTE = ("", "none")  # notes that say nothing, in lower case and without a full stop
 
 
 def _rows(path) -> list[dict]:
