@@ -31,15 +31,16 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from . import paths, providers, registration
-from .answer import AnswerError, forecasts
+from .answer import AnswerError, extract, forecasts
 from .design import MAX_FAILED, MAX_OUTPUT_TOKENS, MODELS
 from .jump import KEYS, answer_value
 
-ATTEMPTS = ("context", "batch", "state", "problem", "served", "input_tokens", "output_tokens", "reasoning_tokens")
+ATTEMPTS = ("context", "batch", "state", "problem", "note", "served", "input_tokens", "output_tokens", "reasoning_tokens")
 ANSWERS = ("context", "question", "cell", "value", "raw")
-LEAST_CHARS_PER_TOKEN = 1.5  # English text runs to 3 or 4
+FRAMING = 1000  # tokens: more than a provider adds around one message
 NO_BATCH = "none"  # a broken send that a person found to have made no batch
-FIRST_BATCH_PASS = 12  # of 14
+FIRST_BATCH_PASS = 12  # of 14, at least one of them from the grid arm
+NO_NOTE = ("", "none", "n/a", "null")  # notes that say nothing, in lower case and without a full stop
 
 
 def _rows(path) -> list[dict]:
@@ -153,9 +154,9 @@ def spent(model: str) -> float:
 
 
 def ceiling(context: dict) -> float:
-    """The most one context can cost: every token its prompt could hold, and a reply that runs to the limit."""
-    chars = {r["prompt"]: int(r["chars"]) for r in _rows(paths.DESIGN / "prompts.csv")}
-    return providers.cost(context["model"], chars[context["prompt"]] / LEAST_CHARS_PER_TOKEN, MAX_OUTPUT_TOKENS)
+    """The most one context can cost: a token for every byte of its prompt, and a reply that runs to the limit."""
+    size = {r["prompt"]: int(r["bytes"]) for r in _rows(paths.DESIGN / "prompts.csv")}
+    return providers.cost(context["model"], size[context["prompt"]] + FRAMING, MAX_OUTPUT_TOKENS)
 
 
 def prompt_text(prompt: str, digest: str) -> str:
@@ -167,15 +168,16 @@ def prompt_text(prompt: str, digest: str) -> str:
 
 def choose(model: str) -> list[dict]:
     """What may go out next: the first 14 contexts until each has come back with an answer, then, if 12 of them
-    passed, every other open context."""
+    passed and one of those is a grid answer, every other open context."""
     first = {cid for cid, c in contexts().items() if c["model"] == model and c["batch"] == "first"}
     back = {a["context"] for a in attempts() if a["state"] != "none"}
     opened = open_contexts(model)
     if not first <= back:
         return [c for c in opened if c["context"] in first - back]
     passed = first & {a["context"] for a in attempts() if a["state"] == "passed"}
-    if len(passed) < FIRST_BATCH_PASS:
-        raise SystemExit(f"{model}: {len(passed)} of {len(first)} first answers passed; find out why before more go out")
+    grid = sum(contexts()[c]["arm"] == "grid" for c in passed)
+    if len(passed) < FIRST_BATCH_PASS or not grid:
+        raise SystemExit(f"{model}: {len(passed)} of {len(first)} first answers passed, {grid} of 2 in the grid; find out why before more go out")
     return opened
 
 
@@ -216,9 +218,17 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
         return f"{model}: sent {len(chosen)} of {len(opened)} open contexts; {provider} ${used:.2f} spent, ${most:.2f} at the very most, cap ${cap:.2f}"
 
 
+def note(text: str) -> str:
+    """What a passed answer says in `forecaster.notes`, or nothing when it says "none"."""
+    who = extract(text).get("forecaster")
+    said = who.get("notes") if isinstance(who, dict) else None
+    said = "" if said is None else said if isinstance(said, str) else json.dumps(said)
+    return "" if said.strip().rstrip(".").lower() in NO_NOTE else said.strip()
+
+
 def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
     """One attempt's row, and its answer rows when it passes."""
-    state, problem, rows = "none", record["problem"], []
+    state, problem, said, rows = "none", record["problem"], "", []
     if record["state"] == "cut":
         state = "failed"
     elif record["state"] == "answer":
@@ -228,7 +238,7 @@ def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
             if not re.fullmatch(re.escape(want) + r"(-\d{4}-?\d{2}-?\d{2})?", record["served"]):
                 raise AnswerError("another model served the reply")
             values = forecasts(record["text"], keys)
-            state = "passed"
+            state, said = "passed", "some" if note(record["text"]) else "none"
             rows = [
                 {"context": context["context"], "question": q, "cell": k, "value": repr(answer_value(q, v)), "raw": json.dumps(v)}
                 for (q, k), v in values.items()
@@ -239,6 +249,7 @@ def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
         "context": context["context"],
         "state": state,
         "problem": problem,
+        "note": said,
         "served": record["served"],
         "input_tokens": record["input"],
         "output_tokens": record["output"],
@@ -267,6 +278,21 @@ def rebuild() -> None:
             values += rows
     _write(paths.OUTPUTS / "answers.csv", _csv(ANSWERS, values))
     _write(paths.OUTPUTS / "attempts.csv", _csv(ATTEMPTS, tried))
+
+
+def notes() -> dict[str, str]:
+    """{context: its note} for the passed answers that say something there, once no context is open."""
+    if any(open_contexts(m) for m in MODELS) or waiting():
+        raise SystemExit("contexts are still open: read the notes when none is")
+    want = {(a["batch"], a["context"]) for a in attempts() if a["note"] == "some"}
+    out = {}
+    for b in sent():
+        read = providers.READ[MODELS[b["model"]]["provider"]]
+        for x in _raw(b["batch"]).read_text().splitlines():
+            r = read(json.loads(x))
+            if (b["batch"], r["context"]) in want:
+                out[r["context"]] = note(r["text"])
+    return out
 
 
 def collect(model: str, api=None) -> list[str]:

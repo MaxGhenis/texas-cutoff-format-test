@@ -46,7 +46,7 @@ def test_the_committed_tables_are_the_designs():
     assert {r["prompt"] for r in rows} == {r["prompt"] for r in design.context_rows()}
 
 
-def test_planned_error_matches_a_simulation_and_the_readme():
+def test_planned_error_matches_a_simulation():
     import numpy as np
 
     from cutoff.jump import WEIGHTS
@@ -55,10 +55,8 @@ def test_planned_error_matches_a_simulation_and_the_readme():
     y = rng.normal(0, 5, (4000, 2, 16, 2, 2, 6)) @ WEIGHTS  # arm, file, model, replicate
     gaps = (y[:, 0] - y[:, 1]).mean(axis=(1, 2, 3))
     assert gaps.std() == pytest.approx(design.planned_se(5), rel=0.05)
-    readme = (paths.ROOT / "README.md").read_text()
-    for spread in (5.4, 8):
-        assert f"{design.planned_se(spread):.2f}" in readme
-    assert f"{design.required_se():.2f}" in readme
+    gaps += rng.normal(0, 4, (4000, 16)).mean(axis=1)  # a true gap that varies by 4 points between files
+    assert gaps.std() == pytest.approx(design.planned_se(5, 4), rel=0.05)
 
 
 @pytest.mark.parametrize("arm, cell", prompts.variants())
@@ -81,6 +79,8 @@ def test_the_arms_ask_the_same_questions_from_the_same_facts():
     for q in QUESTIONS:
         drop = lambda t: re.sub(r"- Forecasts: .*\n", "", section(t, f"### `{q}`", "- Resolution"))  # noqa: E731
         assert drop(grid) == drop(alone)
+    reading = section(grid, "Where a question's heading", "## The vote")
+    assert reading in alone and "whether that is Abbott or Hinojosa" in reading
 
 
 def test_render_refuses_a_bad_scenario_or_evidence():

@@ -4,6 +4,9 @@ For each file, model and arm, a jump is the registered weighted sum of the mean 
 (`jump.py`), times the question's registered direction. The main comparison subtracts the grid arm's jump
 from the alone arm's for each file and model, averages a pair's two models, and treats the 16 files as the
 sample. The research pair and the current pair each get their own verdicts.
+
+When a passed answer's note says its model knew a vote count or a result, the whole analysis runs a second
+time without those answers. Somebody reads the notes first and lists them in `outputs/knew_results.txt`.
 """
 
 from __future__ import annotations
@@ -27,8 +30,9 @@ class NotReady(SystemExit):
     pass
 
 
-def load() -> dict:
-    """{(question, file, model, arm): {share key: [answers]}}, after checking the tables against the design."""
+def load(without=frozenset()) -> dict:
+    """{(question, file, model, arm): {share key: [answers]}}, after checking the tables against the design and
+    leaving out the contexts in `without`."""
     design = batches.contexts()
     tried = batches.attempts()
     passed = Counter(a["context"] for a in tried if a["state"] == "passed")
@@ -52,6 +56,8 @@ def load() -> dict:
         c, value = design[r["context"]], float(r["value"])
         if not math.isclose(value, answer_value(r["question"], json.loads(r["raw"])), abs_tol=1e-9):
             raise SystemExit("a value in outputs/answers.csv differs from its raw answer")
+        if r["context"] in without:
+            continue
         out[r["question"], c["file"], c["model"], c["arm"]][r["cell"]].append(value)
     return out
 
@@ -125,14 +131,34 @@ def compare(j: dict, q: str, models, margin: float | None = None) -> dict:
     return out
 
 
+def lacking(data: dict, q: str, models) -> dict[str, list[str]]:
+    """{file: the answers it lacks}, for the files that a comparison of these models leaves out."""
+    out = defaultdict(list)
+    for f in sources.LABELS:
+        for m in models:
+            for arm in ("grid", "alone"):
+                cells = data.get((q, f, m, arm), {})
+                gone = [k for k in KEYS if not cells.get(k)]
+                out[f] += [f"{m} {arm}"] if len(gone) == len(KEYS) else [f"{m} {arm} {k}" for k in gone]
+    return {f: what for f, what in out.items() if what}
+
+
+def needed(gap: dict, n_files: int = len(sources.LABELS)) -> dict[str, float]:
+    """The mean gap the missing files would need for the mean over every file to reach zero or either margin."""
+    n, rest = gap["n"], n_files - gap["n"]
+    return {f"{t:+g}": (n_files * t - n * (gap["mean"] or 0.0)) / rest for t in (-MARGIN, 0.0, MARGIN)} if rest else {}
+
+
 def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | None) -> dict:
-    """A research model's closed grid jump minus the jump of the research run whose evidence it read."""
+    """A research model's closed grid jump minus the jump of the research run whose evidence it read, and the
+    gap between its two arms on those runs' files."""
     runs = [f for f in sources.ACCEPTED if sources.family(f) == MODELS[model]["family"]]
     own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs if (q, f, model, "grid") in j}
     each = {f: j[q, f, model, "grid"] - own[f] for f in own}
     out = summarize(each.values())
     out["research_mean"] = float(np.mean(list(own.values()))) if own else None
     out["by_file"] = each
+    out["gap"] = summarize([d for f, d in by_file(j, q, (model,)).items() if f in runs])
     if margin is not None:
         out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin + TINY else "outside"
     return out
@@ -150,6 +176,8 @@ def analyze(data: dict, reference: dict) -> dict:
             "current minus research": summarize([new[f] - old[f] for f in new if f in old]),
             "carry-over": {m: carry_over(j, q, m, reference, margin) for m in PAIRS["research"]},
         }
+        for name, models in PAIRS.items():
+            out[q]["pairs"][name] |= {"lacking": lacking(data, q, models), "needed": needed(out[q]["pairs"][name]["gap"])}
     for pair in PAIRS:
         gap = {q: out[q]["pairs"][pair]["gap"] for q in PRIMARY}
         for test in ("p_zero", "p_equivalence"):
@@ -174,7 +202,8 @@ def report(results: dict, counts: list[dict]) -> str:
         "# Results",
         "",
         "Models produced every number here under stated scenarios. None is an observation. Jumps are in points, "
-        "signed so that a positive jump points the registered way; Talarico's share keeps its own sign.",
+        "signed so that a positive jump points the registered way; Talarico's share keeps its own sign. Each interval "
+        "stands alone, with no adjustment for the others.",
         "",
     ]
     for q in QUESTIONS:
@@ -192,6 +221,12 @@ def report(results: dict, counts: list[dict]) -> str:
                 f"for equivalence within {MARGIN:g} points {d['p_equivalence_holm']:.3f}; 90% interval {_ci(d, 90)}).",
                 "",
             ]
+        for name in PAIRS:
+            p = r["pairs"][name]
+            if p["lacking"]:
+                L.append(f"- The {name} pair's numbers leave out " + "; ".join(f"{f} (no {', '.join(w)})" for f, w in p["lacking"].items()) + ".")
+            if p["lacking"] and q in PRIMARY:
+                L.append("  For the mean gap over all 16 files to be " + ", ".join(f"{t}, those files would have to average {_f(x)}" for t, x in p["needed"].items()) + ".")
         for name, models in PAIRS.items():
             d, (one, two) = r["pairs"][name]["second minus first"], (MODELS[m]["id"] for m in models)
             L.append(f"- {two}'s gap minus {one}'s: {_f(d['mean'], digits)} ({_ci(d, 95, digits)}), over {d['n']} files.")
@@ -203,9 +238,10 @@ def report(results: dict, counts: list[dict]) -> str:
                 f"- Carry-over, {MODELS[m]['id']}: grid minus the research runs' own jump, over {d['n']} files: "
                 f"{_f(d['mean'], digits)} ({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
             )
+            L.append(f"  Alone minus grid on those runs' files: {_f(d['gap']['mean'], digits)} ({_ci(d['gap'], 95, digits)}), over {d['gap']['n']} files.")
         L.append("")
-    L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed attempts | No reply |", "|---|---|---|---|---|---|"]
-    L += [f"| {c['model']} | {c['arm']} | {c['contexts']} | {c['passed']} | {c['failed']} | {c['none']} |" for c in counts]
+    L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed three times | Failed attempts | No reply |", "|---|---|---|---|---|---|---|"]
+    L += [f"| {c['model']} | {c['arm']} | {c['contexts']} | {c['passed']} | {c['contexts'] - c['passed']} | {c['failed']} | {c['none']} |" for c in counts]
     return "\n".join(L) + "\n"
 
 
@@ -220,11 +256,28 @@ def attempt_counts() -> list[dict]:
     return out
 
 
+def knew_results() -> set[str]:
+    """The passed answers that a reader of the notes listed as knowing a vote count or a result."""
+    noted = {a["context"] for a in batches.attempts() if a["note"] == "some"}
+    path = paths.OUTPUTS / "knew_results.txt"
+    if noted and not path.exists():
+        raise NotReady(f"{len(noted)} answers left a note: read them with `cutoff notes`, then list in {path} those whose model knew a count or a result")
+    listed = set(path.read_text().split()) if path.exists() else set()
+    if not listed <= noted:
+        raise SystemExit(f"{path} lists answers that left no note: {', '.join(sorted(listed - noted))}")
+    return listed
+
+
 def run() -> str:
     registration.check()
-    results = analyze(load(), json.loads((paths.DESIGN / "reference.json").read_text()))
-    counts = attempt_counts()
-    text = report(results, counts)
-    batches._write(paths.OUTPUTS / "results.json", json.dumps({"results": results, "answers": counts}, indent=1) + "\n")
+    reference = json.loads((paths.DESIGN / "reference.json").read_text())
+    data, knew, counts = load(), knew_results(), attempt_counts()
+    out = {"results": analyze(data, reference), "answers": counts, "knew_results": sorted(knew)}
+    text = report(out["results"], counts)
+    if knew:
+        out["results_without_them"] = analyze(load(knew), reference)
+        text += f"\n# The same, without the {len(knew)} answers whose notes say their model knew a count or a result\n\n"
+        text += report(out["results_without_them"], counts).split("\n## Answers", 1)[0].split("\n", 2)[2] + "\n"
+    batches._write(paths.OUTPUTS / "results.json", json.dumps(out, indent=1) + "\n")
     batches._write(paths.OUTPUTS / "results.md", text)
     return text

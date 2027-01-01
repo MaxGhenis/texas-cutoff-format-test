@@ -152,7 +152,7 @@ def prompt_rows(texts: dict[str, str]) -> tuple[list[dict], dict[str, str]]:
                     "file": label,
                     "arm": arm,
                     "cell": "all" if cell is None else prompts.cell_key(cell),
-                    "chars": len(body),
+                    "bytes": len(body.encode()),
                     "sha256": sha256(body),
                 }
             )

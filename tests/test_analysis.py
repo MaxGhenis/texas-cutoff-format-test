@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 
 import numpy as np
@@ -169,19 +170,58 @@ def test_opposite_effects_cancel_in_the_pair_and_show_between_its_models():
     assert pair["second minus first"]["mean"] == pytest.approx(-20)
 
 
-def test_the_readmes_power_figures():
+def test_the_readmes_precision_table():
+    """Each row's standard error and its two chances, by simulation: the other question's true gap is 0, then 10."""
     rng, n, draws = np.random.default_rng(2), 16, 40_000
-    readme = " ".join((paths.ROOT / "README.md").read_text().split())
-    for se, said in ((design.planned_se(5.4), "about 93% of the time"), (design.required_se(), "it is about 72%"), (design.planned_se(8), "falls to about 40%")):
-        p = []
-        for _ in range(2):
-            mean = rng.normal(0, se, draws)
-            seen = se * np.sqrt(rng.chisquare(n - 1, draws) / (n - 1))
-            p.append(stats.t.sf((5 - abs(mean)) / seen, n - 1))
-        low, high = np.minimum(*p), np.maximum(*p)
-        first = np.where(p[0] <= p[1], 2 * low, np.maximum(2 * low, high))
-        assert (first < 0.05).mean() * 100 == pytest.approx(int(said.split("%")[0].split()[-1]), abs=1)
-        assert said in readme
+
+    def p_equivalence(se, true):
+        mean = rng.normal(true, se, draws)
+        seen = se * np.sqrt(rng.chisquare(n - 1, draws) / (n - 1))
+        return stats.t.sf((5 - abs(mean)) / seen, n - 1)
+
+    table = re.findall(r"^\| ([\d.]+) points \| (\d+)(?: points)? \| ([\d.]+) \| (\d+)% \| (\d+)% \|$", (paths.ROOT / "README.md").read_text(), re.M)
+    assert [row[:2] for row in table] == [("5.4", "0"), ("5.4", "4"), ("8", "0")]
+    for spread, between, error, *chances in table:
+        se = design.planned_se(float(spread), float(between))
+        assert f"{se:.2f}" == error
+        for other, chance in zip((0, 10), chances):
+            p, q = p_equivalence(se, 0), p_equivalence(se, other)
+            low, high = np.minimum(p, q), np.maximum(p, q)
+            holm = np.where(p <= q, 2 * low, np.maximum(2 * low, high))
+            assert (holm < 0.05).mean() * 100 == pytest.approx(int(chance), abs=1)
+
+
+def test_the_original_files_own_gap_is_reported_when_the_pooled_one_hides_it():
+    """Each research model inflates by 8 points on its own six files and deflates on the other's: the pair agrees."""
+
+    def step(q, f, m, a):
+        run = REFERENCE["runs"].get(f)
+        own = run and run["family"] == design.MODELS[m]["family"]
+        return (run["questions"][q]["signed"] if run else 15) + (0 if a == "grid" or not run else -8 if own else 8)
+
+    got = A.analyze(made(step), REFERENCE)
+    for q in design.PRIMARY:
+        assert gap(got, q)["verdict"] == "equivalent" and gap(got, q)["mean"] == pytest.approx(0)
+        for m in design.PAIRS["research"]:
+            d = got[q]["carry-over"][m]
+            assert d["check"] == "within" and d["gap"]["n"] == 6 and d["gap"]["mean"] == pytest.approx(-8)
+
+
+def test_missing_files_are_named_with_the_gap_that_would_change_the_answer():
+    data = made(lambda q, f, m, a: 10 + (20 if f in sources.LABELS[12:] else 1) * (a == "alone"))
+    for f in sources.LABELS[12:]:
+        data[design.PRIMARY[0], f, "sol61", "alone"]["dem_47.0"].clear()
+    got = A.analyze(data, REFERENCE)
+    pair = got[design.PRIMARY[0]]["pairs"]["research"]
+    assert pair["gap"]["n"] == 12 and pair["gap"]["verdict"] == "different, by less than the margin"
+    assert pair["lacking"] == {f: ["sol61 alone dem_47.0"] for f in sources.LABELS[12:]}
+    assert pair["needed"] == pytest.approx({"-5": -23, "+0": -3, "+5": 17})  # (16 x -5 - 12 x 1) / 4, and so on
+    assert got[design.PRIMARY[0]]["pairs"]["current"]["lacking"] == {} == got[design.PRIMARY[0]]["pairs"]["current"]["needed"]
+    text = A.report(got, [])
+    assert f"leave out {sources.LABELS[12]} (no sol61 alone dem_47.0); " in text
+    assert "to be -5, those files would have to average -23.0, +0, those files" in text
+    gone = A.lacking(made(lambda *a: 10, drop={("sol-1", "opus55", "grid")}), design.PRIMARY[0], design.PAIRS["research"])
+    assert gone == {"sol-1": ["opus55 grid"]}
 
 
 def test_a_share_with_no_answer_leaves_no_jump():
@@ -247,7 +287,7 @@ def test_the_whole_path_from_reply_to_report(monkeypatch):
     assert text.count("| research pair | 16 | +20.0 | +10.0 | -10.0 | -10.0 to -10.0 |") == 2
     assert text.count("Verdict for the current pair: **different**") == 2
     assert text.count("gpt-6.2-sol's gap minus claude-opus-5-6's: +0.0") == 3
-    assert "| opus56 | alone | 192 | 192 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
+    assert "| opus56 | alone | 192 | 192 | 0 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
 
 
 def test_the_analysis_waits_for_every_context(monkeypatch):
@@ -262,7 +302,37 @@ def test_a_context_that_failed_three_times_is_missing_and_not_blocking(monkeypat
     run_study(monkeypatch, lambda c: ("answer", "MOCK" if c == bad else fenced(answer(keys_of(c)))))
     data = A.load()
     assert len(data["ercot_pause_lifted", "sol-3", "opus55", "alone"]["dem_49.5"]) == 1
-    assert "| opus55 | alone | 192 | 191 | 3 | 0 |" in A.run()
+    assert "| opus55 | alone | 192 | 191 | 1 | 3 | 0 |" in A.run()
+
+
+def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_them(monkeypatch):
+    knew, other = "sol-3_opus56_alone_505_r1", "sol-3_opus56_grid_r1"
+
+    def script(c):
+        return "answer", fenced(answer(keys_of(c), p=0.9 if c == knew else 0.4, notes="MOCK note" if c in (knew, other) else "none"))
+
+    run_study(monkeypatch, script)
+    assert batches.notes() == {knew: "MOCK note", other: "MOCK note"}
+    with pytest.raises(A.NotReady, match="2 answers left a note"):
+        A.run()
+    listed = paths.OUTPUTS / "knew_results.txt"
+    listed.write_text("sol-3_opus55_grid_r1\n")
+    with pytest.raises(SystemExit, match="left no note: sol-3_opus55_grid_r1"):
+        A.run()
+    listed.write_text(f"{knew}\n")
+    text, got = A.run(), json.loads((paths.OUTPUTS / "results.json").read_text())
+    q = "special_session_data_centers"
+    assert got["knew_results"] == [knew]
+    assert gap(got["results"], q, "current")["mean"] == pytest.approx(162 / 182 * 50 / 2 / 2 / 16)  # one of 2 replicates, 2 models, 16 files
+    assert gap(got["results_without_them"], q, "current")["mean"] == pytest.approx(0)
+    assert text.count("# Results") == 1 and "# The same, without the 1 answers" in text and text.count("## Answers") == 1
+    listed.write_text("")
+    assert "The same, without" not in A.run()
+
+
+def test_the_notes_wait_until_every_context_is_closed():
+    with pytest.raises(SystemExit, match="still open"):
+        batches.notes()
 
 
 def test_tables_that_disagree_stop_the_analysis(monkeypatch):

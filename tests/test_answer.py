@@ -73,7 +73,7 @@ def test_a_reply_too_long_or_deep_to_read_fails_cleanly():
 def test_a_key_named_twice_fails_wherever_it_stands():
     text = fenced(answer(p=0.4))
     fails(text.replace('"p": 0.4', '"p": 0.9, "p": 0.4', 1), match="twice")
-    fails(text.replace('"notes": null', '"notes": null, "notes": null'), match="twice")
+    fails(text.replace('"notes": "none"', '"notes": "none", "notes": "none"'), match="twice")
 
 
 def test_quantiles_must_not_decrease_and_must_stay_in_bounds():

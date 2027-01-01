@@ -13,7 +13,6 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from scipy import stats
 
 from . import sources
 from .jump import CELLS, WEIGHTS
@@ -22,10 +21,9 @@ from .prompts import cell_key, prompt_id, variants
 SEED = 20270101
 REPLICATES = 2
 MAX_FAILED = 3  # a context stops after this many failed answers
-# The research runs' two models, and each one's successor on 2027-01-01, at the efforts the research runs used.
-# Opus 5.5 ran at Claude Code's default, which is `medium`. Sol ran at Codex's "ultra", which is the API's `max`
-# plus delegation to sub-agents; a prompt with no tools has nothing to delegate. `family` matches the evidence
-# files' labels. OpenAI's input price is its cache-write rate, the dearest one a prompt's tokens can meet; we ask
+# The research runs' two models, and each one's successor on 2027-01-01, at the API efforts closest to what the
+# research runs used: Claude Code's default for Opus 5.5 is `medium`, and Codex's "ultra", which adds sub-agents,
+# has no counterpart in the API, whose highest level is `max`. `family` matches the evidence files' labels. OpenAI's input price is its cache-write rate, the dearest one a prompt's tokens can meet; we ask
 # Anthropic for no caching. Prices are dollars per million tokens through the batch APIs, half the standard price, read on
 # 2027-01-01: https://platform.claude.com/docs/en/about-claude/pricing and
 # https://developers.openai.com/api/docs/pricing
@@ -75,14 +73,8 @@ def context_rows() -> list[dict]:
     return sorted(rows, key=lambda r: r["batch"] != "first")
 
 
-def planned_se(spread: float, replicates: int = REPLICATES, n_files: int = N_FILES) -> float:
-    """The standard error of a pair's pooled difference when answers vary by `spread` points within a share, a
-    grid context's six answers vary independently, and the true difference is the same in every file."""
-    per_model = 2 * SUM_W2 * spread**2 / replicates  # alone plus grid
-    return math.sqrt(per_model / 2 / n_files)  # two models
-
-
-def required_se(n_files: int = N_FILES) -> float:
-    """The largest standard error at which one equivalence test passes about 80% of the time when the
-    arms truly agree: margin / (t_0.95 with n_files - 1 degrees of freedom + z_0.90)."""
-    return MARGIN / (stats.t.ppf(0.95, n_files - 1) + stats.norm.ppf(0.90))
+def planned_se(spread: float, between: float = 0.0) -> float:
+    """The standard error of a pair's mean gap when answers vary by `spread` points within a share, a grid
+    context's six answers vary independently, and the true gap varies by `between` points from file to file."""
+    per_model = 2 * SUM_W2 * spread**2 / REPLICATES  # alone plus grid
+    return math.sqrt((per_model / 2 + between**2) / N_FILES)  # two models

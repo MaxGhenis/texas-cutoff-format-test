@@ -7,10 +7,14 @@ import pytest
 from cutoff import paths, registration
 
 
-def stamp(digest: str | None = None) -> None:
+PENDING = b"MOCK" + registration.RECEIPTS[0] + b"\x04MOCK"
+BITCOIN = b"MOCK" + registration.RECEIPTS[1] + b"\x03\xed\xbc\x3b"
+
+
+def stamp(digest: str | None = None, receipt: bytes = PENDING) -> None:
     """A MOCK proof of the list as it stands, or of another digest."""
     digest = digest or hashlib.sha256((paths.PREREG / "SHA256SUMS").read_bytes()).hexdigest()
-    (paths.PREREG / "SHA256SUMS.ots").write_bytes(registration.PROOF_HEADER + bytes.fromhex(digest) + b"MOCK")
+    (paths.PREREG / "SHA256SUMS.ots").write_bytes(registration.PROOF_HEADER + bytes.fromhex(digest) + receipt)
 
 
 def test_a_complete_list_with_its_own_proof_passes():
@@ -44,9 +48,20 @@ def test_a_missing_empty_or_foreign_proof_fails():
         registration.check()
 
 
+@pytest.mark.parametrize("receipt", [b"", b"MOCK", PENDING[:-1], PENDING[:-5], BITCOIN[:-1], PENDING[:-5] + b"\x00"])
+def test_a_proof_with_no_whole_receipt_fails(receipt):
+    registration.write()
+    stamp(receipt=receipt)
+    with pytest.raises(SystemExit, match="no calendar's receipt"):
+        registration.check()
+    stamp(receipt=BITCOIN)
+    registration.check()
+
+
 def test_the_header_is_a_real_proofs():
     real = paths.PUBLIC_TEXAS / "prereg" / "2026-11-03-collected"
     if not real.exists():
         pytest.skip("the public Texas repository is not on this machine")
     digest = hashlib.sha256((real / "SHA256SUMS").read_bytes()).digest()
     assert (real / "SHA256SUMS.ots").read_bytes().startswith(registration.PROOF_HEADER + digest)
+    assert registration._stamped((real / "SHA256SUMS.ots").read_bytes())

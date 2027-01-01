@@ -9,7 +9,7 @@ from cutoff.answer import QUANTILE_KEYS
 from cutoff.jump import BINARY, KEYS, QUESTIONS
 
 
-def answer(keys=KEYS, p=0.4, mid=50.0, **extra) -> dict:
+def answer(keys=KEYS, p=0.4, mid=50.0, notes="none", **extra) -> dict:
     """A complete MOCK answer. `p` is a probability or a function of (question, key)."""
     prob = p if callable(p) else lambda q, k: p
     nodes = {}
@@ -18,7 +18,7 @@ def answer(keys=KEYS, p=0.4, mid=50.0, **extra) -> dict:
         for k in keys:
             cells[k] = {"p": prob(q, k)} if q in BINARY else dict(zip(QUANTILE_KEYS, (mid - 4, mid - 1, mid, mid + 1, mid + 4)))
         nodes[q] = {"forecasts": cells, "reasoning": "MOCK", "sources": []}
-    return {"forecaster": {"model": "MOCK", "notes": None}, "nodes": nodes, **extra}
+    return {"forecaster": {"model": "MOCK", "notes": notes}, "nodes": nodes, **extra}
 
 
 def fenced(obj) -> str:

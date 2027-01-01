@@ -1,4 +1,4 @@
-"""cutoff build [--check] | register [--check] | status | send | collect | analyze"""
+"""cutoff build [--check] | register [--check] | status | send | collect | notes | analyze"""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ def main(argv=None) -> int:
     s.add_argument("--limit", type=int, help="send at most this many")
     c = sub.add_parser("collect", help="collect a model's finished batches")
     c.add_argument("model", choices=MODELS)
+    sub.add_parser("notes", help="print each note a passed answer left, once every context is closed")
     sub.add_parser("analyze", help="run the registered analysis, once every context is closed")
     a = p.parse_args(argv)
     if a.command == "build":
@@ -44,6 +45,8 @@ def main(argv=None) -> int:
         print(batches.send(a.model, a.cap, a.organization, a.limit))
     elif a.command == "collect":
         print("\n".join(batches.collect(a.model)) or f"{a.model}: nothing to collect")
+    elif a.command == "notes":
+        print("\n".join(f"{c}: {said}" for c, said in batches.notes().items()) or "no answer left a note")
     else:
         print(analysis.run())
     return 0

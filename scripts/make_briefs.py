@@ -13,13 +13,16 @@ prompt every research run received). Each brief here copies its three question b
   the model to reason "from the facts in this brief" where the sealed brief said "current facts";
 - rule 1 says to work from the brief and its evidence file and to use no tool;
 - rule 2 asks a model that knows of any vote count to say so, where the sealed brief said "come
-  across" one;
+  across" one, and to write "none" if it knows of none;
 - rule 3 asks for each probability as a decimal from 0 to 1;
 - the rules drop what the dropped questions needed (the vote-share and turnout forms, baselines, and
   units other than percent and probabilities) and the sealed rule 10, on earlier context, since an API
   call carries nothing but the prompt;
 - the Output section drops `research_summary`, since no prompt asks for research;
-- the paragraph under "The questions" names the two groups of questions that remain.
+- the paragraph under "The questions" names the two groups of questions that remain;
+- a second paragraph there says that a question's resolution decides over its heading, and that a special
+  session counts whoever is governor when it is called. The sealed block's "Abbott serves until his
+  successor takes office in January 2027" could read, in a scenario where Abbott wins, as if he then left.
 
 The grid brief keeps the sealed rules on cells (4, 5) and on reasoning (7), less rule 5's exception for
 the two dropped questions. The alone brief names one share and its winner in rule 4, asks for one
@@ -86,7 +89,8 @@ RULES_SHARED_TOP = """## Rules
 
 1. Work from this brief and its evidence file. Do not use any tool: no web search, no files, no code.
 2. Do not use vote counts or results of the 2026-11-03 election, even partial ones; turnout figures
-   from early voting are fine. If you know of any count, say so in `forecaster.notes`.
+   from early voting are fine. If you know of any count, say so in `forecaster.notes`; if you
+   know of none, write "none" there.
 3. Every number is an absolute level in the unit stated (percent, probabilities), never a ratio or a
    change. Give each probability as a decimal from 0 to 1.
 """
@@ -140,6 +144,11 @@ about data centers, is forecast under it. Read every question before forecasting
 cohere.
 """
 
+READING = """Where a question's heading and its resolution differ, the resolution decides. For
+`special_session_data_centers`, a call counts whoever is governor when it is made: Abbott until January
+2027, and after that the winner of this election, whether that is Abbott or Hinojosa.
+"""
+
 EVIDENCE = """## Evidence file
 
 <<EVIDENCE>>
@@ -176,6 +185,7 @@ def build(arm: str, sealed: str) -> str:
         rules,
         OUTPUT,
         QUESTIONS_ONE if one else QUESTIONS_GRID,
+        READING,
         "## The vote\n\n" + blocks[0],
         "## What the state does about data centers\n\n" + blocks[1] + "\n" + blocks[2],
         context_section(sealed),

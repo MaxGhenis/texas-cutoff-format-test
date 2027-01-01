@@ -24,7 +24,7 @@ def study(tmp_path, monkeypatch):
     (paths.PRIVATE / "prompts").mkdir(parents=True)
     with (paths.DESIGN / "prompts.csv").open("w") as f:
         w = csv.writer(f)
-        w.writerow(["prompt", "chars", "sha256"])
+        w.writerow(["prompt", "bytes", "sha256"])
         for p in sorted({c["prompt"] for c in batches.contexts().values()}):
             text = f"MOCK prompt {p}"
             (paths.PRIVATE / "prompts" / f"{p}.md").write_text(text)
@@ -99,11 +99,41 @@ def test_the_rest_stays_back_when_too_few_first_answers_pass():
 
 
 def test_twelve_first_answers_are_enough():
-    first = [c["context"] for c in batches.choose("sol61")]
-    api = API("sol61", lambda c: ("answer", "MOCK") if c in first[:2] else ("answer", fenced(answer(keys_of(c)))))
+    first = batches.choose("sol61")
+    grid, alone = ([c["context"] for c in first if c["arm"] == arm] for arm in ("grid", "alone"))
+    bad = {grid[0], alone[0]}
+    api = API("sol61", lambda c: ("answer", "MOCK") if c in bad else ("answer", fenced(answer(keys_of(c)))))
     send("sol61", api)
     batches.collect("sol61", api)
     assert "sent 212 of 212" in send("sol61", api)
+
+
+def test_eleven_first_answers_are_too_few():
+    first = batches.choose("sol61")
+    bad = [c["context"] for c in first if c["arm"] == "alone"][:3]
+    api = API("sol61", lambda c: ("answer", "MOCK" if c in bad else fenced(answer(keys_of(c)))))
+    send("sol61", api)
+    batches.collect("sol61", api)
+    with pytest.raises(SystemExit, match="11 of 14 first answers passed, 2 of 2 in the grid"):
+        send("sol61", api)
+
+
+def test_a_model_with_no_grid_answer_goes_no_further():
+    api = API("sol61", lambda c: ("answer", "MOCK" if "_grid_" in c else fenced(answer(keys_of(c)))))
+    send("sol61", api)
+    batches.collect("sol61", api)
+    with pytest.raises(SystemExit, match="12 of 14 first answers passed, 0 of 2 in the grid"):
+        send("sol61", api)
+
+
+@pytest.mark.parametrize("said, want", [(None, ""), ("none", ""), (" None. ", ""), ("N/A", ""), ("MOCK: I know a count", "MOCK: I know a count"), (["MOCK"], '["MOCK"]')])
+def test_a_note_says_something_or_nothing(said, want):
+    context = batches.contexts()["opus-1_opus55_grid_r1"]
+    text = fenced(answer(notes=said))
+    assert batches.note(text) == want
+    row = batches.grade(providers.read_anthropic(reply("opus55", context["context"], text)), context)[0]
+    assert (row["state"], row["note"]) == ("passed", "some" if want else "none")
+    assert batches.note(fenced({"forecaster": "MOCK", "nodes": {}})) == batches.note(fenced({"nodes": {}})) == ""
 
 
 @pytest.mark.parametrize("cap", [float("nan"), float("inf"), 0, -5])
@@ -132,7 +162,7 @@ def test_an_unregistered_design_sends_nothing(monkeypatch):
 
 def test_a_send_takes_only_what_fits_under_the_cap_if_every_reply_runs_to_its_limit():
     """The providers' bill, at the worst, never passes the cap, whatever mix of models and batches is out."""
-    limit = (20_000, design.MAX_OUTPUT_TOKENS, 0)  # 30,000 characters is at most 20,000 tokens
+    limit = (31_000, design.MAX_OUTPUT_TOKENS, 0)  # 30,000 bytes is at most 30,000 tokens, and 1,000 frame them
     api = {m: API(m) for m in design.MODELS}
     for a in api.values():
         a.tokens = limit
