@@ -168,16 +168,13 @@ def test_weights_mirror_with_the_cells():
     assert jump.WEIGHTS == pytest.approx(-jump.WEIGHTS[::-1], abs=1e-14)
 
 
-def test_the_docstring_prints_the_weights_to_four_decimals():
-    printed = re.search(
-        r"J = ([\d.]+) \(y50\.5 - y49\.5\) \+ ([\d.]+) \(y53 - y47\) - ([\d.]+) \(y56 - y44\)", jump.__doc__
-    )
-    assert printed, "the module docstring no longer states the jump as one weighted sum"
-    assert printed.groups() == ("0.8901", "0.3681", "0.2582")
-    w = dict(zip(jump.CELLS, jump.WEIGHTS))
-    # The docstring's formula, term by term: +0.8901 at 50.5 and -0.8901 at 49.5, and so on.
-    assert [f"{w[50.5]:.4f}", f"{w[53.0]:.4f}", f"{-w[56.0]:.4f}"] == list(printed.groups())
-    assert [f"{-w[49.5]:.4f}", f"{-w[47.0]:.4f}", f"{w[44.0]:.4f}"] == list(printed.groups())
+def test_the_docstring_and_the_readme_state_the_weights():
+    formula = r"J = \(162 \(y50\.5 . y49\.5\) \+ 67 \(y53 . y47\) . 47 \(y56 . y44\)\) / 182"
+    assert re.search(formula, jump.__doc__) and re.search(formula, (paths.ROOT / "README.md").read_text())
+    w = dict(zip(jump.CELLS, jump.WEIGHTS * 182))
+    assert [w[c] for c in jump.CELLS] == pytest.approx([47, -67, -162, 162, 67, -47], abs=1e-9)
+    assert "0.8901, 0.3681 and 0.2582" in jump.__doc__
+    assert [round(x / 182, 4) for x in (162, 67, 47)] == [0.8901, 0.3681, 0.2582]
 
 
 def test_squared_weights_sum_to_the_1_989_that_design_uses():

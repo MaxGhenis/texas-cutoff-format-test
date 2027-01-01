@@ -123,6 +123,13 @@ def test_level_answers_and_exact_steps_leave_no_rounding_in_the_verdict():
         assert {gap(got, q)["verdict"] for q in design.PRIMARY} == {want}
 
 
+def test_a_spread_that_is_only_rounding_counts_as_none():
+    just_inside = [5 - k * 1e-14 for k in range(16)]
+    assert A.summarize(just_inside, 5.0)["p_equivalence"] == 1
+    just_off_zero = [k * 1e-14 for k in range(16)]
+    assert A.summarize(just_off_zero, 5.0)["p_zero"] == 1
+
+
 def test_each_cell_is_the_mean_of_its_replicates():
     data = made(lambda *a: 10)
     for (q, f, m, a), cells in data.items():
@@ -149,7 +156,7 @@ def test_the_verdict_uses_holms_adjustment():
 @pytest.mark.parametrize("files, want", [(12, "equivalent"), (11, "unresolved")])
 def test_fewer_than_twelve_files_get_no_verdict(files, want):
     gone = {(f, "sol61", "grid") for f in sources.LABELS[files:]}
-    got = A.analyze(made(lambda *a: 10, noise=0.5, drop=gone), REFERENCE)
+    got = A.analyze(made(lambda *a: 10, drop=gone), REFERENCE)
     for q in design.PRIMARY:
         assert gap(got, q)["n"] == files and gap(got, q)["verdict"] == want
         assert gap(got, q, "current")["verdict"] == "equivalent"
@@ -239,7 +246,7 @@ def test_the_whole_path_from_reply_to_report(monkeypatch):
     assert got["senate_dem_share"]["pairs"]["research"]["grid"]["mean"] == pytest.approx(0, abs=1e-9)
     assert text.count("| research pair | 16 | +20.0 | +10.0 | -10.0 | -10.0 to -10.0 |") == 2
     assert text.count("Verdict for the current pair: **different**") == 2
-    assert text.count("gpt-6.2-sol's gap minus claude-opus-5-6's: +0.0") == 2
+    assert text.count("gpt-6.2-sol's gap minus claude-opus-5-6's: +0.0") == 3
     assert "| opus56 | alone | 192 | 192 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
 
 
