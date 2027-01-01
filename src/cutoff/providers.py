@@ -1,7 +1,7 @@
 """The two batch APIs, each behind the same four calls, and what a request and a reply look like.
 
 A request holds the prompt as its one user message, the model, the effort and an output limit. It has no
-system prompt and no tools, so the prompt is everything the model reads. `read_*` turn a provider's result
+system prompt and no tools, so the prompt is everything we give the model. `read_*` turn a provider's result
 line into one plain record:
 
     {"context", "state", "text", "problem", "served", "input", "output", "reasoning"}
@@ -87,7 +87,8 @@ def read_openai(line: dict) -> dict:
         u.get("output_tokens", 0),
         (u.get("output_tokens_details") or {}).get("reasoning_tokens", 0),
     )
-    parts = [p for item in body["output"] if item["type"] == "message" for p in item["content"]]
+    messages = [m for m in body["output"] if m["type"] == "message" and m.get("phase") != "commentary"]
+    parts = [p for m in messages for p in m["content"]]
     text = "".join(p["text"] for p in parts if p["type"] == "output_text")
     if body["status"] == "incomplete":
         why = (body.get("incomplete_details") or {}).get("reason", "unknown")
@@ -109,7 +110,8 @@ class Anthropic:
         return self.client.models.with_raw_response.list(limit=1).headers.get("anthropic-organization-id", "")
 
     def send(self, lines: list[dict]) -> str:
-        return self.client.messages.batches.create(requests=lines).id
+        # No retry: if a reply is lost, a second try could pay for a second batch.
+        return self.client.with_options(max_retries=0).messages.batches.create(requests=lines).id
 
     def fetch(self, batch: str) -> list[dict] | None:
         """Every result line once the batch has ended, or None while it runs."""
@@ -132,7 +134,7 @@ class OpenAI:
     def send(self, lines: list[dict]) -> str:
         data = io.BytesIO("".join(json.dumps(x) + "\n" for x in lines).encode())
         up = self.client.files.create(file=("requests.jsonl", data), purpose="batch")
-        return self.client.batches.create(
+        return self.client.with_options(max_retries=0).batches.create(
             input_file_id=up.id, endpoint="/v1/responses", completion_window="24h"
         ).id
 

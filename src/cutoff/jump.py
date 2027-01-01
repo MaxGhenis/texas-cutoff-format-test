@@ -5,7 +5,9 @@ For cells at shares x with answers y, each side's line evaluated at 50% is a wei
 side's answers, with weights 1/3 + (50 - mean x)(x - mean x) / sum (x - mean x)^2. The jump is the
 pass side's value at 50% minus the fail side's, so it is one fixed weighted sum of the six answers:
 
-    J = 0.8901 (y50.5 - y49.5) + 0.3681 (y53 - y47) - 0.2582 (y56 - y44).
+    J = (162 (y50.5 - y49.5) + 67 (y53 - y47) - 47 (y56 - y44)) / 182,
+
+or 0.8901, 0.3681 and 0.2582 to four places.
 
 Each side's line reproduces any straight line through that side's cells exactly, so a straight line
 through all six cells gives J = 0 and a step of size D at 50% gives J = D (tests/test_jump.py checks
@@ -51,7 +53,9 @@ def jump(values) -> float:
     v = np.asarray(values, dtype=float)
     if v.shape != (6,):
         raise ValueError(f"need six answers in cell order, got shape {v.shape}")
-    return float(WEIGHTS @ v)
+    # The weights as whole numbers over 182, applied to pairs, so that level answers give exactly 0.
+    a, b, c, d, e, f = v
+    return float((162 * (d - c) + 67 * (e - b) - 47 * (f - a)) / 182)
 
 
 def quantity_knots(levels, xs, lo: float, hi: float):

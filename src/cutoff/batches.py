@@ -2,10 +2,15 @@
 
 - `PRIVATE/batches.jsonl` gets one line before a batch goes out (its contexts) and one after (the
   provider's id for it). A line with no id after it means a send broke off half way, and nothing else goes
-  out until a person checks the provider's list of batches.
+  out until a person checks the provider's list of batches and adds the line by hand: the batch's id, or
+  "none" when no batch exists.
 - `PRIVATE/raw/<batch>.jsonl` keeps the provider's result lines as they came. Its file marks a batch collected.
 - `outputs/attempts.csv` holds one row for each context in each collected batch, and `outputs/answers.csv` the
-  numbers of each passed answer. `collect` rewrites both from the raw lines every time, so neither can drift.
+  numbers of each passed answer. `send` and `collect` first rewrite both from the raw lines, so neither can
+  drift, and a crash between two writes mends itself.
+
+One `send` or `collect` runs at a time. `send` stays under its dollar cap even if every reply it has out, and
+every one it adds, runs to the output limit; what does not fit waits for the next send.
 
 A context is open until one answer passes or three fail. An attempt that brings back no reply counts as
 neither, and the context goes out again. Nothing here prints a forecast.
@@ -14,22 +19,26 @@ neither, and the context goes out again. Nothing here prints a forecast.
 from __future__ import annotations
 
 import csv
+import fcntl
 import hashlib
 import io
 import json
+import math
+import os
 import re
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
-from . import paths, providers
+from . import paths, providers, registration
 from .answer import AnswerError, forecasts
-from .design import MAX_FAILED, MODELS
+from .design import MAX_FAILED, MAX_OUTPUT_TOKENS, MODELS
 from .jump import KEYS, answer_value
 
 ATTEMPTS = ("context", "batch", "state", "problem", "served", "input_tokens", "output_tokens", "reasoning_tokens")
 ANSWERS = ("context", "question", "cell", "value", "raw")
-CHARS_PER_TOKEN = 3.0  # cautious: English text runs to about 4
-FIRST_OUTPUT_GUESS = 15_000  # tokens an answer, until the first batch measures it
+LEAST_CHARS_PER_TOKEN = 1.5  # English text runs to 3 or 4
+NO_BATCH = "none"  # a broken send that a person found to have made no batch
 FIRST_BATCH_PASS = 12  # of 14
 
 
@@ -44,7 +53,10 @@ def _write(path, text: str) -> None:
     """Write a whole file or nothing."""
     path.parent.mkdir(parents=True, exist_ok=True)
     part = path.with_name(path.name + ".part")
-    part.write_text(text)
+    with part.open("w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
     part.replace(path)
 
 
@@ -68,24 +80,45 @@ def answers() -> list[dict]:
     return _rows(paths.OUTPUTS / "answers.csv")
 
 
+def _ledger():
+    return paths.PRIVATE / "batches.jsonl"
+
+
 def sent() -> list[dict]:
     """Every batch sent: {"send", "model", "contexts", "batch"}, where "batch" is None after a broken send."""
-    path = paths.PRIVATE / "batches.jsonl"
     out: dict[int, dict] = {}
-    for line in path.read_text().splitlines() if path.exists() else []:
+    for line in _ledger().read_text().splitlines() if _ledger().exists() else []:
         d = json.loads(line)
         if "contexts" in d:
+            if d["send"] in out:
+                raise SystemExit("the record of batches names a send twice")
             out[d["send"]] = {**d, "batch": None}
         else:
             out[d["send"]]["batch"] = d["batch"]
-    return list(out.values())
+    return [b for b in out.values() if b["batch"] != NO_BATCH]
 
 
 def _log(record: dict) -> None:
-    path = paths.PRIVATE / "batches.jsonl"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as f:
+    _ledger().parent.mkdir(parents=True, exist_ok=True)
+    with _ledger().open("a") as f:
         f.write(json.dumps(record) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+@contextmanager
+def alone():
+    """Hold the study's one lock, with both output tables up to date, or stop."""
+    paths.PRIVATE.mkdir(parents=True, exist_ok=True)
+    with (paths.PRIVATE / "lock").open("w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("another send or collect is running") from None
+        if attempts() and not _ledger().exists():
+            raise SystemExit(f"outputs/ holds attempts, and {_ledger()} does not exist: this is not the study's own store")
+        rebuild()
+        yield
 
 
 def _raw(batch: str):
@@ -119,31 +152,10 @@ def spent(model: str) -> float:
     )
 
 
-def estimate(model: str, chosen: list[dict]) -> float:
-    """What these contexts should cost: their prompts' length, and the mean output measured so far in each arm."""
-    design, seen = contexts(), {}
-    for a in attempts():
-        c = design[a["context"]]
-        if c["model"] == model and int(a["output_tokens"]):
-            seen.setdefault(c["arm"], []).append(int(a["output_tokens"]))
+def ceiling(context: dict) -> float:
+    """The most one context can cost: every token its prompt could hold, and a reply that runs to the limit."""
     chars = {r["prompt"]: int(r["chars"]) for r in _rows(paths.DESIGN / "prompts.csv")}
-    out = {arm: sum(v) / len(v) for arm, v in seen.items()}
-    return sum(
-        providers.cost(model, chars[c["prompt"]] / CHARS_PER_TOKEN, out.get(c["arm"], FIRST_OUTPUT_GUESS))
-        for c in chosen
-    )
-
-
-def check_registration() -> None:
-    """Every registered file must match the stamped list, and the list must have its proof."""
-    sums, proof = paths.PREREG / "SHA256SUMS", paths.PREREG / "SHA256SUMS.ots"
-    if not sums.exists() or not proof.exists():
-        raise SystemExit("the design is not registered: prereg/SHA256SUMS or its .ots proof is missing")
-    for line in sums.read_text().splitlines():
-        digest, name = line.split(None, 1)
-        path = paths.ROOT / name
-        if not path.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise SystemExit(f"{name} differs from the registered file")
+    return providers.cost(context["model"], chars[context["prompt"]] / LEAST_CHARS_PER_TOKEN, MAX_OUTPUT_TOKENS)
 
 
 def prompt_text(prompt: str, digest: str) -> str:
@@ -153,50 +165,55 @@ def prompt_text(prompt: str, digest: str) -> str:
     return text
 
 
-def choose(model: str, limit: int | None = None) -> list[dict]:
-    """What goes out next: the first batch until it has come back with 12 of 14 answers passed, then the rest."""
-    mine = [c for c in contexts().values() if c["model"] == model]
-    first = {c["context"] for c in mine if c["batch"] == "first"}
+def choose(model: str) -> list[dict]:
+    """What may go out next: the first 14 contexts until each has come back with an answer, then, if 12 of them
+    passed, every other open context."""
+    first = {cid for cid, c in contexts().items() if c["model"] == model and c["batch"] == "first"}
     back = {a["context"] for a in attempts() if a["state"] != "none"}
     opened = open_contexts(model)
     if not first <= back:
-        return [c for c in opened if c["context"] in first - back][:limit]
+        return [c for c in opened if c["context"] in first - back]
     passed = first & {a["context"] for a in attempts() if a["state"] == "passed"}
     if len(passed) < FIRST_BATCH_PASS:
         raise SystemExit(f"{model}: {len(passed)} of {len(first)} first answers passed; find out why before more go out")
-    return opened[:limit]
+    return opened
 
 
 def send(model: str, cap: float, organization: str, limit: int | None = None, api=None) -> str:
-    check_registration()
-    if any(b["batch"] is None for b in sent()):
-        raise SystemExit("a send broke off half way: check the provider's list of batches first")
-    chosen = choose(model, limit)
-    if not chosen:
-        return f"{model}: nothing to send"
-    provider, design = MODELS[model]["provider"], contexts()
-    total = estimate(model, chosen) + sum(spent(m) for m in MODELS if MODELS[m]["provider"] == provider)
-    total += sum(
-        estimate(b["model"], [design[c] for c in b["contexts"]])
-        for b in waiting()
-        if MODELS[b["model"]]["provider"] == provider
-    )
-    if total > cap:
-        raise SystemExit(f"{provider}: ${total:.2f} in all would pass the ${cap:.2f} cap")
-    digests = {r["prompt"]: r["sha256"] for r in _rows(paths.DESIGN / "prompts.csv")}
-    lines = [
-        providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen
-    ]
-    api = api or providers.client(model)
-    found = api.organization()
-    if found != organization:
-        raise SystemExit(f"{model}: the key belongs to organization {found!r}, not {organization!r}")
-    n = len(sent()) + 1
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    _log({"send": n, "model": model, "at": now, "contexts": [c["context"] for c in chosen]})
-    batch = api.send(lines)
-    _log({"send": n, "batch": batch})
-    return f"{model}: sent {len(chosen)} contexts; {provider} comes to about ${total:.2f} of ${cap:.2f}"
+    registration.check()
+    if not (math.isfinite(cap) and cap > 0):
+        raise SystemExit("the cap must be a number of dollars above 0")
+    with alone():
+        if any(b["batch"] is None for b in sent()):
+            raise SystemExit("a send broke off half way: check the provider's list of batches first")
+        provider, design = MODELS[model]["provider"], contexts()
+        used = sum(spent(m) for m in MODELS if MODELS[m]["provider"] == provider)
+        out = [design[c] for b in waiting() if MODELS[b["model"]]["provider"] == provider for c in b["contexts"]]
+        most = used + sum(map(ceiling, out))
+        chosen, opened = [], choose(model)
+        for c in opened[:limit]:
+            if most + ceiling(c) > cap:
+                break
+            most += ceiling(c)
+            chosen.append(c)
+        if not opened:
+            return f"{model}: nothing to send"
+        if not chosen:
+            raise SystemExit(f"{provider}: ${used:.2f} spent, and the next context could pass the ${cap:.2f} cap")
+        digests = {r["prompt"]: r["sha256"] for r in _rows(paths.DESIGN / "prompts.csv")}
+        lines = [
+            providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen
+        ]
+        api = api or providers.client(model)
+        found = api.organization()
+        if found != organization:
+            raise SystemExit(f"{model}: the key belongs to organization {found!r}, not {organization!r}")
+        n = sum("contexts" in x for x in _ledger().read_text().splitlines()) + 1 if _ledger().exists() else 1
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _log({"send": n, "model": model, "at": now, "contexts": [c["context"] for c in chosen]})
+        batch = api.send(lines)
+        _log({"send": n, "batch": batch})
+        return f"{model}: sent {len(chosen)} of {len(opened)} open contexts; {provider} ${used:.2f} spent, ${most:.2f} at the very most, cap ${cap:.2f}"
 
 
 def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
@@ -232,6 +249,8 @@ def grade(record: dict, context: dict) -> tuple[dict, list[dict]]:
 
 def rebuild() -> None:
     """Write both output tables from the raw lines of every collected batch, in the order they were sent."""
+    if not _ledger().exists():
+        return  # a copy of the repository without the study's private store keeps the tables it came with
     design, tried, values = contexts(), [], []
     for b in sent():
         if b["batch"] is None or not _raw(b["batch"]).exists():
@@ -252,18 +271,19 @@ def rebuild() -> None:
 
 def collect(model: str, api=None) -> list[str]:
     said = []
-    for b in waiting():
-        if b["model"] != model or b["batch"] is None:
-            continue
-        api = api or providers.client(model)
-        lines = api.fetch(b["batch"])
-        if lines is None:
-            said.append(f"{model}: {b['batch']} still runs")
-            continue
-        _write(_raw(b["batch"]), "".join(json.dumps(x) + "\n" for x in lines))
-        rebuild()
-        states = Counter(a["state"] for a in attempts() if a["batch"] == b["batch"])
-        said.append(f"{model}: {b['batch']} came back with " + ", ".join(f"{n} {s}" for s, n in states.items()))
+    with alone():
+        for b in waiting():
+            if b["model"] != model or b["batch"] is None:
+                continue
+            api = api or providers.client(model)
+            lines = api.fetch(b["batch"])
+            if lines is None:
+                said.append(f"{model}: {b['batch']} still runs")
+                continue
+            _write(_raw(b["batch"]), "".join(json.dumps(x) + "\n" for x in lines))
+            rebuild()
+            states = Counter(a["state"] for a in attempts() if a["batch"] == b["batch"])
+            said.append(f"{model}: {b['batch']} came back with " + ", ".join(f"{n} {s}" for s, n in states.items()))
     return said
 
 

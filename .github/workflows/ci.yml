@@ -28,4 +28,4 @@ jobs:
           CUTOFF_PRIVATE: ${{ runner.temp }}/private
         run: .venv/bin/cutoff build --check
       - name: Every registered file matches the stamped list
-        run: if [ -f prereg/SHA256SUMS ]; then shasum -a 256 -c prereg/SHA256SUMS --quiet; fi
+        run: if [ -f prereg/SHA256SUMS ]; then .venv/bin/cutoff register --check; fi

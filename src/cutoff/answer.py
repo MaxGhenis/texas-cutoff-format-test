@@ -2,7 +2,7 @@
 
 The answer is the last fenced block that holds "nodes", or the text from its first "{" to its last "}"
 when no block does. We parse it as written. If that fails, we drop commas that stand before a closing
-bracket and parse once more. The answer passes when it gives a number for every question at every share its
+bracket and parse once more. An object that names a key twice fails. The answer passes when it gives a number for every question at every share its
 prompt asked for: a probability from 0 to 1, or five Talarico quantiles that never decrease and stay within
 30 to 70. Anything else in the answer, such as an extra key, is ignored. The rule is the same in both arms.
 """
@@ -10,7 +10,6 @@ prompt asked for: a probability from 0 to 1, or five Talarico quantiles that nev
 from __future__ import annotations
 
 import json
-import math
 import re
 
 from .jump import BINARY, KEYS, QUANTILES, QUESTIONS, SENATE_BOUNDS
@@ -32,7 +31,12 @@ def _unique(pairs):
 
 
 def _load(text: str):
-    return json.loads(text, object_pairs_hook=_unique)
+    try:
+        return json.loads(text, object_pairs_hook=_unique)
+    except AnswerError:
+        raise
+    except (ValueError, RecursionError):  # not JSON, a number too long to read, or nested too deep
+        return None
 
 
 def extract(text: str) -> dict:
@@ -43,20 +47,16 @@ def extract(text: str) -> dict:
         body = text[text.index("{") : text.rindex("}") + 1]
     else:
         raise AnswerError("no JSON object")
-    try:
-        obj = _load(body)
-    except json.JSONDecodeError:
-        try:
-            obj = _load(TRAILING_COMMA.sub(r"\1", body))
-        except json.JSONDecodeError:
-            raise AnswerError("the JSON does not parse") from None
+    obj = _load(body)
+    if obj is None:
+        obj = _load(TRAILING_COMMA.sub(r"\1", body))
     if not isinstance(obj, dict):
-        raise AnswerError("the JSON is not an object")
+        raise AnswerError("the JSON does not parse as an object")
     return obj
 
 
 def _number(x, lo: float, hi: float, where: str) -> float:
-    if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x):
+    if isinstance(x, bool) or not isinstance(x, (int, float)) or x != x:
         raise AnswerError(f"{where}: no number")
     if not lo <= x <= hi:
         raise AnswerError(f"{where}: out of range")

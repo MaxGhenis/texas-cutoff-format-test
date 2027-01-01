@@ -13,7 +13,7 @@ from mock import API, answer, fenced, keys_of
 from scipy import stats
 
 from cutoff import analysis as A
-from cutoff import batches, design, paths, sources
+from cutoff import batches, design, paths, registration, sources
 from cutoff.jump import CELLS, DIRECTION, KEYS, QUESTIONS
 
 REFERENCE = json.loads((paths.DESIGN / "reference.json").read_text())
@@ -105,6 +105,78 @@ def test_a_file_missing_an_arm_on_one_model_leaves_every_comparison_that_needs_i
         assert c["alone"]["mean"] - c["grid"]["mean"] == pytest.approx(c["gap"]["mean"])
 
 
+def test_level_answers_and_exact_steps_leave_no_rounding_in_the_verdict():
+    """Every file agrees exactly here, so only rounding could call level arms different or a 5-point gap smaller than 5."""
+    flat = made(lambda *a: 0)
+    for cells in flat.values():
+        for k in KEYS:
+            cells[k] = [10.0, 10.0]
+    for (q, f, m, a), cells in flat.items():
+        if a == "alone":
+            for k in KEYS:
+                cells[k] = [30.0, 30.0]
+    got = A.analyze(flat, REFERENCE)
+    d = gap(got, design.PRIMARY[0])
+    assert (d["mean"], d["p_zero"], d["p_equivalence"], d["verdict"]) == (0, 1, 0, "equivalent")
+    for step, want in ((5, "different"), (-5, "different"), (4.9, "different, by less than the margin"), (0, "equivalent")):
+        got = A.analyze(made(lambda q, f, m, a: 10 + step * (a == "alone")), REFERENCE)
+        assert {gap(got, q)["verdict"] for q in design.PRIMARY} == {want}
+
+
+def test_each_cell_is_the_mean_of_its_replicates():
+    data = made(lambda *a: 10)
+    for (q, f, m, a), cells in data.items():
+        for k in KEYS[3:]:
+            cells[k][1] += DIRECTION[q] * 6  # the second replicate's jump is 6 points larger
+    got = A.analyze(data, REFERENCE)
+    assert got[design.PRIMARY[0]]["pairs"]["research"]["alone"]["mean"] == pytest.approx(13)
+
+
+def test_the_verdict_uses_holms_adjustment():
+    """Each raw p-value against zero falls under 0.05, and both adjusted ones above it."""
+    rng = np.random.default_rng(0)
+    z = rng.normal(size=16)
+    z = (z - z.mean()) / z.std(ddof=1)
+    t = stats.t.ppf(1 - 0.03 / 2, 15)  # a raw p-value of 0.03
+    per_file = dict(zip(sources.LABELS, 20 * (z + t / 4)))
+    got = A.analyze(made(lambda q, f, m, a: 10 + per_file[f] * (a == "alone")), REFERENCE)
+    for q in design.PRIMARY:
+        d = gap(got, q)
+        assert d["p_zero"] == pytest.approx(0.03) and d["p_zero_holm"] == pytest.approx(0.06)
+        assert d["verdict"] == "unresolved"
+
+
+@pytest.mark.parametrize("files, want", [(12, "equivalent"), (11, "unresolved")])
+def test_fewer_than_twelve_files_get_no_verdict(files, want):
+    gone = {(f, "sol61", "grid") for f in sources.LABELS[files:]}
+    got = A.analyze(made(lambda *a: 10, noise=0.5, drop=gone), REFERENCE)
+    for q in design.PRIMARY:
+        assert gap(got, q)["n"] == files and gap(got, q)["verdict"] == want
+        assert gap(got, q, "current")["verdict"] == "equivalent"
+
+
+def test_opposite_effects_cancel_in_the_pair_and_show_between_its_models():
+    got = A.analyze(made(lambda q, f, m, a: 20 + {"opus55": 10, "sol61": -10}.get(m, 0) * (a == "alone")), REFERENCE)
+    pair = got[design.PRIMARY[0]]["pairs"]["research"]
+    assert pair["gap"]["mean"] == pytest.approx(0) and pair["gap"]["verdict"] == "equivalent"
+    assert pair["second minus first"]["mean"] == pytest.approx(-20)
+
+
+def test_the_readmes_power_figures():
+    rng, n, draws = np.random.default_rng(2), 16, 40_000
+    readme = " ".join((paths.ROOT / "README.md").read_text().split())
+    for se, said in ((design.planned_se(5.4), "about 93% of the time"), (design.required_se(), "it is about 72%"), (design.planned_se(8), "falls to about 40%")):
+        p = []
+        for _ in range(2):
+            mean = rng.normal(0, se, draws)
+            seen = se * np.sqrt(rng.chisquare(n - 1, draws) / (n - 1))
+            p.append(stats.t.sf((5 - abs(mean)) / seen, n - 1))
+        low, high = np.minimum(*p), np.maximum(*p)
+        first = np.where(p[0] <= p[1], 2 * low, np.maximum(2 * low, high))
+        assert (first < 0.05).mean() * 100 == pytest.approx(int(said.split("%")[0].split()[-1]), abs=1)
+        assert said in readme
+
+
 def test_a_share_with_no_answer_leaves_no_jump():
     data = made(lambda *a: 10)
     data["ercot_pause_lifted", "sol-1", "sol61", "alone"]["dem_47.0"].clear()
@@ -122,13 +194,29 @@ def test_carry_over_compares_each_runs_own_file_and_model():
         assert set(got[q]["carry-over"]) == set(design.PAIRS["research"])
         for m in design.PAIRS["research"]:
             d = got[q]["carry-over"][m]
-            assert d["n"] == 6 and d["mean"] == pytest.approx(2)
-            assert d.get("holds") == (True if q in design.PRIMARY else None)
+            assert d["n"] == 6 and d["mean"] == pytest.approx(2) and list(d["by_file"].values()) == pytest.approx([2] * 6)
+            assert d.get("check") == ("within" if q in design.PRIMARY else None)
+
+
+@pytest.mark.parametrize("off, want", [(5, "within"), (-5, "within"), (5.01, "outside"), (-6, "outside")])
+def test_the_carry_over_check_is_two_sided(off, want):
+    j = {("ercot_pause_lifted", f, "sol61", "grid"): REFERENCE["runs"][f]["questions"]["ercot_pause_lifted"]["signed"] + off for f in sources.SOL}
+    assert A.carry_over(j, "ercot_pause_lifted", "sol61", REFERENCE, 5.0)["check"] == want
+
+
+def test_a_missing_run_leaves_the_carry_over_check_incomplete():
+    q, runs = "ercot_pause_lifted", sources.SOL[1:]
+    own = {f: REFERENCE["runs"][f]["questions"][q]["signed"] for f in runs}
+    got = A.carry_over({(q, f, "sol61", "grid"): own[f] for f in runs}, q, "sol61", REFERENCE, 5.0)
+    assert got["check"] == "incomplete" and got["n"] == 5
+    assert got["research_mean"] == pytest.approx(np.mean(list(own.values())))
+    none = A.carry_over({}, q, "sol61", REFERENCE, 5.0)
+    assert none["check"] == "incomplete" and none["research_mean"] is None
 
 
 def run_study(monkeypatch, script=None):
     """Fill the output tables through the MOCK provider, skipping the registration and prompt files."""
-    monkeypatch.setattr(batches, "check_registration", lambda: None)
+    monkeypatch.setattr(registration, "check", lambda: None)
     monkeypatch.setattr(batches, "prompt_text", lambda prompt, digest: "MOCK")
     for model in design.MODELS:
         api = API(model, script)
@@ -151,11 +239,12 @@ def test_the_whole_path_from_reply_to_report(monkeypatch):
     assert got["senate_dem_share"]["pairs"]["research"]["grid"]["mean"] == pytest.approx(0, abs=1e-9)
     assert text.count("| research pair | 16 | +20.0 | +10.0 | -10.0 | -10.0 to -10.0 |") == 2
     assert text.count("Verdict for the current pair: **different**") == 2
+    assert text.count("gpt-6.2-sol's gap minus claude-opus-5-6's: +0.0") == 2
     assert "| opus56 | alone | 192 | 192 | 0 | 0 |" in text and (paths.OUTPUTS / "results.md").read_text() == text
 
 
 def test_the_analysis_waits_for_every_context(monkeypatch):
-    monkeypatch.setattr(batches, "check_registration", lambda: None)
+    monkeypatch.setattr(registration, "check", lambda: None)
     with pytest.raises(A.NotReady, match="896 contexts are still open"):
         A.run()
     assert not (paths.OUTPUTS / "results.md").exists()

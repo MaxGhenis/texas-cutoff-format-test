@@ -61,7 +61,19 @@ def test_a_probability_must_lie_from_0_to_1(bad):
 
 def test_nan_and_infinity_fail():
     fails(fenced(answer(p=0.4)).replace("0.4", "NaN"), match="no number")
-    fails(fenced(answer(p=0.4)).replace("0.4", "1e999"), match="no number")
+    for big in ("1e999", "9" * 501):
+        fails(fenced(answer(p=0.4)).replace("0.4", big), match="out of range")
+
+
+def test_a_reply_too_long_or_deep_to_read_fails_cleanly():
+    fails(fenced(answer(p=0.4)).replace("0.4", "9" * 5000), match="does not parse")
+    fails('{"nodes": ' + "[" * 200_000 + "]" * 200_000 + "}", match="does not parse")
+
+
+def test_a_key_named_twice_fails_wherever_it_stands():
+    text = fenced(answer(p=0.4))
+    fails(text.replace('"p": 0.4', '"p": 0.9, "p": 0.4', 1), match="twice")
+    fails(text.replace('"notes": null', '"notes": null, "notes": null'), match="twice")
 
 
 def test_quantiles_must_not_decrease_and_must_stay_in_bounds():

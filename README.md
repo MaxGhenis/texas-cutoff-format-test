@@ -4,11 +4,11 @@ On 3 November 2026, before Texas polls closed, research runs by Claude Opus 5.5 
 
 People who forecast several treatments side by side predict larger effects than people who each forecast one ([Imas, Jung, Saccardo and Vosgerau 2022](https://www.nber.org/papers/w30611)). If language models do the same, asking for all six shares at once could inflate the jump. People who judge one option alone, though, give less weight to a quantity they find hard to judge in isolation ([Hsee, Loewenstein, Blount and Bazerman 1999](https://www.cmu.edu/dietrich/sds/docs/loewenstein/PrefRevJoint.pdf)), and half a point of vote share may be one. So we ask the same models the same questions both ways and compare the jumps. We do it twice: with the two models that made the research runs, and with each one's successor, to see whether the answer holds for current models.
 
-We fixed the design, the prompts and the analysis, and stamped them with OpenTimestamps, before the first prompt went out.
+We fixed the design, the prompts and the analysis, and stamped them with OpenTimestamps, before the first study prompt went out.
 
 ## Design
 
-A context is one prompt, sent once to one model. The model reads a brief and one evidence file, then answers three questions.
+A context is one prompt for one model, answered in a fresh conversation. The model reads a brief and one evidence file, then answers three questions.
 
 - In the **grid** arm, one context answers at all six shares: 44%, 47%, 49.5%, 50.5%, 53% and 56%.
 - In the **alone** arm, one context gets one share and answers under that scenario only.
@@ -32,13 +32,13 @@ There are 16 evidence files. Each goes to four models, twice in each arm at each
 
 The **research pair** made the research runs, so only it can say whether the format inflated their jumps. The **current pair** holds each one's successor as of 1 January 2027, and says whether current models do the same. Every stated cutoff falls before the vote on 3 November 2026.
 
-Each model runs at the effort the research runs used. The Opus runs used Claude Code, whose default for Opus 5.5 is `medium`, and it is the API's default for both Opus models. The Sol runs used Codex's `ultra`, which Codex describes as "maximum reasoning with automatic task delegation"; the API offers no `ultra`, and a prompt with no tools has nothing to delegate.
+Each model runs at the effort the research runs used. The Opus runs used Claude Code, whose default for Opus 5.5 is `medium`, and it is the API's default for both Opus models. The Sol runs used Codex's `ultra`, which Codex describes as "maximum reasoning with automatic task delegation". The API offers no `ultra`. We use `max`, its highest level, because a prompt with no tools has nothing to delegate.
 
-Every context goes through the provider's batch API as a single user message, with no system prompt and no tools ([`src/cutoff/providers.py`](src/cutoff/providers.py)). The prompt is everything the model reads.
+Every context goes through the provider's batch API as a single user message ([`src/cutoff/providers.py`](src/cutoff/providers.py)). We send no system prompt and no tools, so the prompt is everything we give the model.
 
 ### Briefs
 
-[`scripts/make_briefs.py`](scripts/make_briefs.py) writes the two briefs in [`briefs/`](briefs/) from the research runs' own brief. Both copy its three question blocks and its whole Context section word for word. The grid brief keeps its wording on the six shares. The alone brief names one share and its winner, asks for one forecast a question, and asks how that scenario bears on each forecast where the grid brief asks what moves the forecast across shares.
+[`scripts/make_briefs.py`](scripts/make_briefs.py) writes the two briefs in [`briefs/`](briefs/) from the research runs' own brief. Both copy its whole Context section and its three question blocks word for word, except that each block in the alone brief lists one share. Both ask for probabilities as decimals. The grid brief keeps the research brief's wording on the six shares. The alone brief names one share and its winner, asks for one forecast a question, and asks how that scenario bears on each forecast where the grid brief asks what moves the forecast across shares. So we compare two complete ways of asking, the research runs' own and a one-share version of it, and not the number of shares by itself.
 
 ### Evidence files
 
@@ -46,45 +46,49 @@ The research runs searched the web, and these contexts cannot. Each reads the te
 
 1. It drops the tools' bookkeeping, such as citation markers and lines that hold only links.
 2. It drops every sentence that matches a screen rule: market odds, forecasts and ratings of a race, chances, words of expectation, and statements of what the election's result would do. It drops a whole search result or page extract when a quarter or more of its sentences, and at least two, give market odds.
-3. It applies corrections from Claude agents, which read every file and every dropped sentence: 27 more sentences go ([`design/reader_removals.csv`](design/reader_removals.csv)) and 73 come back ([`design/reader_keeps.csv`](design/reader_keeps.csv)). Both lists hold hashes, since the sentences quote news text.
+3. It applies corrections from Claude agents, which read every file and every dropped sentence: 27 distinct sentences go that no rule matches ([`design/reader_removals.csv`](design/reader_removals.csv)), and 73 that a rule matches come back ([`design/reader_keeps.csv`](design/reader_keeps.csv)), in every file that holds them. Both lists hold hashes, since the sentences quote news text.
 4. It keeps the first copy of each line.
 
 A Sol file holds its run's main thread only. The run's three sub-agents returned 2.4 to 5.9 times as much text again. [`design/files.json`](design/files.json) records each file's hash and its sources' hashes.
 
 ## Which answers count
 
-An answer passes when the named model served it, it finished, and it gives a number for every question at every share its prompt asked for: a probability from 0 to 1, or Talarico quantiles that never decrease and stay within 30% to 70% ([`src/cutoff/answer.py`](src/cutoff/answer.py)). We read the last fenced block that holds `"nodes"`, drop trailing commas if the JSON does not parse without that, and ignore extra keys. The rule is the same in both arms.
+An answer passes when the named model served it, it finished, and it gives a number for every question at every share its prompt asked for: a probability from 0 to 1, or Talarico quantiles that never decrease and stay within 30% to 70% ([`src/cutoff/answer.py`](src/cutoff/answer.py)). We take the answer from the last fenced block that holds `"nodes"`, or, when no block does, from the text between the first `{` and the last `}`. If the JSON does not parse, we drop trailing commas and try once more. An object that names a key twice fails the answer, and an extra key is ignored. The named model served the reply when the provider reports that model's id, alone or with a date after it. These rules are the same in both arms.
 
 A context goes out again until one answer passes or three fail. A reply that stops at the output limit, or a refusal, is a failed answer. When the provider returns no reply, the attempt counts as neither.
 
-The first batch for each model holds all 14 contexts of one file that a seed drew, `opus-8`. It shows what an answer costs and whether answers parse, and its answers count like any others. If fewer than 12 of the 14 pass, nothing more goes to that model until we find out why, and any change we make is recorded as a deviation. Until the analysis runs, our tools print counts, problems, tokens and dollars, and never a forecast.
+Each model starts with the 14 contexts of one file that a seed drew, `opus-8`. They show what an answer costs and whether answers parse, and they count like any others. A model's other contexts wait until each of the 14 has come back with an answer, passed or failed. If fewer than 12 have passed by then, nothing more goes to that model until we find out why, and we record any change we make as a deviation. Until the analysis runs, our tools print counts, problems, tokens and dollars, and never a forecast.
 
 ## Analysis
 
-The analysis runs once, when every context has passed or failed three times ([`src/cutoff/analysis.py`](src/cutoff/analysis.py)).
+[`src/cutoff/analysis.py`](src/cutoff/analysis.py) refuses to run until every context has passed or failed three times, so no result can guide what we send.
 
-**Jumps.** For each file, model and arm we average the answers at each share. Probabilities enter in points, and a Talarico answer enters as the mean of the distribution its quantiles describe. The jump at 50% is then
+**Jumps.** For each file, model and arm we average the answers at each share. Probabilities enter in points, and a Talarico answer enters as the mean of a distribution drawn through its five quantiles: straight lines between them, with the outer two extended to probabilities 0 and 1 and cut off at 30% and 70%. The jump at 50% is the gap there between least-squares lines fitted through the three shares on each side, which comes to
 
-J = 0.8901 (y50.5 − y49.5) + 0.3681 (y53 − y47) − 0.2582 (y56 − y44).
+J = (162 (y50.5 − y49.5) + 67 (y53 − y47) − 47 (y56 − y44)) / 182.
 
 We sign each jump so that a positive one points the way the research runs went: down for ERCOT, up for the special session. Talarico's share keeps its own sign.
 
-**The comparison.** For each file and model we subtract the grid jump from the alone jump, then average the pair's two models. The 16 files are the sample, since contexts that read one file share its evidence. We report each pair's mean gap with a 95% t interval on 15 degrees of freedom. A file drops out of a pair's comparison when either model lacks a passed answer at any share in either arm.
+**The comparison.** For each file and model we subtract the grid jump from the alone jump, then average the pair's two models. The 16 files are the sample, since contexts that read one file share its evidence. We report each pair's mean gap, an equal-weight average of its two models, with a 95% t interval on one fewer degree of freedom than files. A file drops out of a pair's comparison when either model lacks a passed answer at any share in either arm. We report passed, failed and lost answers by model and arm.
 
-**Verdicts.** The research pair's verdicts are the main result, and the current pair's are a second one. Within a pair, each primary question gets a two-sided test against zero and an equivalence test, two one-sided tests at 5% against a margin of 5 points. That margin is about a third of the research runs' average jump on each question. We adjust each kind of test over the pair's two primaries by Holm's method. The verdict is *different* when the first adjusted p-value falls below 0.05, *equivalent* when the second does, *different, by less than the margin* when both do, and *unresolved* when neither does. Talarico's share, each model alone, and the difference between the two pairs' gaps, file by file, get estimates and intervals, and no verdict.
+**Verdicts.** The research pair's verdicts are the main result, and the current pair's are a second one. Within a pair, each primary question gets a two-sided test against zero and an equivalence test, two one-sided tests at 5% against a margin of 5 points. That margin is about a third of the research runs' average jump on each question. We adjust each kind of test over the pair's two primaries by Holm's method. The verdict is *different* when the first adjusted p-value falls below 0.05, *equivalent* when the second does, *different, by less than the margin* when both do, and *unresolved* when neither does. A question left with fewer than 12 files enters Holm's method with p-values of 1, so it comes out unresolved. We give estimates and intervals, and no verdict, for Talarico's share, for each model alone, for the difference between a pair's two models, and for the difference between the two pairs.
 
-**Carry-over.** The comparison tells us about closed prompts. For the research pair, it carries over to the research runs only if a closed grid context behaves like a research run. We check that by subtracting each accepted run's own jump from the grid jump on that run's file and the same model, and averaging over the model's six runs. If a model's average difference passes 5 points on a primary question, we say that the verdict does not speak for that model's research runs on it. The check changes no verdict.
+**Carry-over.** The comparison tells us about closed prompts. It can speak for the research runs only if a closed grid context behaves like a research run. For each research model, we subtract each accepted run's own jump from the grid jump on that run's file, and report the six differences and their mean. If the mean lies more than 5 points from zero on a primary question, or a run's file has no grid jump, we say that the verdict does not speak for that model's research runs on it. Passing the check is a description and no proof: differences of opposite sign can cancel, and we have no research run that was asked about one share. The check changes no verdict.
 
 **What we report.** Whatever the verdict, a paper of ours that gives the research runs' Texas jumps gives the research pair's alone jumps beside them.
 
 ## Precision
 
-If answers vary by 5.4 points within a share, the standard error of each pair's gap comes to 1.35 points. The research runs' own answers varied by at most that much within a model and share, and they also differed in their research, so we expect less. One equivalence test passes about 80% of the time, when the arms truly agree, at a standard error of 1.65 points or less. If answers vary by 8 points, the standard error comes to 1.99, and a true match could well end unresolved. These figures assume that the true difference is the same in every file and that a grid context's six answers vary independently ([`src/cutoff/design.py`](src/cutoff/design.py)).
+We plan on answers that vary by 5.4 points within a share, a standard deviation. Among the research runs, whose research differed too, that is the largest average over the six shares for any model and primary question; at single shares it ran from 1.6 to 8.1. At 5.4 points, the standard error of each pair's gap comes to 1.35 points, and a question whose arms truly agree comes out equivalent about 93% of the time after Holm's adjustment. At 8 points the standard error comes to 1.99, and the chance falls to about 40%. In between, at a standard error of 1.65 points, it is about 72%.
+
+These figures assume that replicates, models, files and a grid context's six answers all vary independently, that the two questions are equally precise, and that the true gap is the same in every file ([`src/cutoff/design.py`](src/cutoff/design.py)).
 
 ## Limits
 
 - Every context reads evidence that a run gathered while it answered all six shares. We cannot learn what a run asked about one share would have searched for.
-- The two briefs differ in wording as well as in the number of shares, as described above. The comparison takes in both.
+- The two briefs differ in wording as well as in the number of shares, as described above, and the grid brief sets the two closest results side by side. The comparison takes in all of it.
+- We ask again after a failed answer, and one bad number fails a whole answer, so the results describe answers that pass. A grid answer holds six times as many numbers as an alone answer and has more chances to fail.
+- The 16 files are research outputs with overlapping sources, not a random sample of evidence.
 - We set the margin from the research runs' own jumps. On ERCOT it is 60% of Sol's jump, so a verdict of *equivalent* leaves room for a large change in that model.
 - A pair's verdict can hide effects that differ by its two models.
 - The two pairs differ in their models' training and knowledge as well as in their skill, so a difference between the pairs' gaps has no single cause.
@@ -112,12 +116,12 @@ uv sync --extra dev
 .venv/bin/pytest -n 4
 ```
 
-`cutoff send`, `cutoff collect` and `cutoff analyze` run the study. `cutoff send` refuses while any registered file differs from the stamped list, and above a dollar cap.
+`cutoff send`, `cutoff collect` and `cutoff analyze` run the study, and the first two need `uv sync --extra run`. `cutoff send` refuses while any registered file differs from the stamped list. It sends only what fits under a dollar cap even if every reply runs to its limit.
 
 ## Registration
 
-`prereg/SHA256SUMS` lists the SHA-256 of this README, the briefs, `design/`, the code, the tests and the locked environment. `prereg/SHA256SUMS.ots` is its OpenTimestamps proof. We record any later change to a listed file in `prereg/deviations.md`. To check every file against the list:
+`prereg/SHA256SUMS` lists the SHA-256 of this README, the briefs, `design/`, the code, the tests and the locked environment, and `prereg/SHA256SUMS.ots` is its OpenTimestamps proof. A new proof holds only the calendars' receipts; `ots upgrade` adds the Bitcoin attestation within a day or so, and `ots verify` checks it. We record any later change to a listed file in `prereg/deviations.md`, with a new list and proof, and keep the old ones in git. To check every file against the list, and that the proof is for that list:
 
 ```bash
-shasum -a 256 -c prereg/SHA256SUMS
+.venv/bin/cutoff register --check
 ```

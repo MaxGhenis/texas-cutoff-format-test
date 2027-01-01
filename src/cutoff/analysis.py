@@ -15,11 +15,12 @@ from collections import Counter, defaultdict
 import numpy as np
 from scipy import stats
 
-from . import batches, paths, sources
-from .design import MARGIN, MAX_FAILED, MODELS, PAIRS, PRIMARY
+from . import batches, paths, registration, sources
+from .design import MARGIN, MAX_FAILED, MIN_FILES, MODELS, PAIRS, PRIMARY
 from .jump import BINARY, DIRECTION, KEYS, QUESTIONS, answer_value, jump
 
 ALPHA = 0.05
+TINY = 1e-9  # points: a spread or a gap below this is rounding
 
 
 class NotReady(SystemExit):
@@ -78,8 +79,8 @@ def summarize(values, margin: float | None = None) -> dict:
         out[f"ci{level}"] = [mean - half, mean + half]
 
     def above(gap):  # the one-sided p-value for a gap measured in points
-        if se == 0:
-            return 0.0 if gap > 0 else 1.0
+        if se < TINY:  # every file gives the same number
+            return 0.0 if gap > TINY else 1.0
         return float(stats.t.sf(gap / se, df))
 
     out["p_zero"] = min(1.0, 2 * above(abs(mean)))
@@ -117,17 +118,23 @@ def by_file(j: dict, q: str, models, pick=lambda a, g: a - g) -> dict[str, float
 def compare(j: dict, q: str, models, margin: float | None = None) -> dict:
     """The two arms' jumps and their gap, alone minus grid, over the same files."""
     grid, alone, gap = (by_file(j, q, models, pick) for pick in (lambda a, g: g, lambda a, g: a, lambda a, g: a - g))
-    return {"grid": summarize(grid.values()), "alone": summarize(alone.values()), "gap": summarize(gap.values(), margin)}
+    out = {"grid": summarize(grid.values()), "alone": summarize(alone.values()), "gap": summarize(gap.values(), margin)}
+    if len(models) == 2:  # the second model's gap minus the first's, on the same files
+        one, two = ({f: d for f, d in by_file(j, q, (m,)).items() if f in gap} for m in models)
+        out["second minus first"] = summarize([two[f] - one[f] for f in gap])
+    return out
 
 
 def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | None) -> dict:
     """A research model's closed grid jump minus the jump of the research run whose evidence it read."""
     runs = [f for f in sources.ACCEPTED if sources.family(f) == MODELS[model]["family"]]
-    own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs}
-    out = summarize([j[q, f, model, "grid"] - own[f] for f in runs if (q, f, model, "grid") in j])
-    out["research_mean"] = float(np.mean(list(own.values())))
+    own = {f: reference["runs"][f]["questions"][q]["signed"] for f in runs if (q, f, model, "grid") in j}
+    each = {f: j[q, f, model, "grid"] - own[f] for f in own}
+    out = summarize(each.values())
+    out["research_mean"] = float(np.mean(list(own.values()))) if own else None
+    out["by_file"] = each
     if margin is not None:
-        out["holds"] = out["n"] == len(runs) and abs(out["mean"]) <= margin
+        out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin + TINY else "outside"
     return out
 
 
@@ -146,7 +153,8 @@ def analyze(data: dict, reference: dict) -> dict:
     for pair in PAIRS:
         gap = {q: out[q]["pairs"][pair]["gap"] for q in PRIMARY}
         for test in ("p_zero", "p_equivalence"):
-            for q, p in holm({q: d.get(test, 1.0) for q, d in gap.items()}).items():
+            raw = {q: d[test] if d["n"] >= MIN_FILES else 1.0 for q, d in gap.items()}
+            for q, p in holm(raw).items():
                 gap[q][f"{test}_holm"] = p
         for d in gap.values():
             d["verdict"] = verdict(d["p_zero_holm"], d["p_equivalence_holm"])
@@ -184,10 +192,13 @@ def report(results: dict, counts: list[dict]) -> str:
                 f"for equivalence within {MARGIN:g} points {d['p_equivalence_holm']:.3f}; 90% interval {_ci(d, 90)}).",
                 "",
             ]
+        for name, models in PAIRS.items():
+            d, (one, two) = r["pairs"][name]["second minus first"], (MODELS[m]["id"] for m in models)
+            L.append(f"- {two}'s gap minus {one}'s: {_f(d['mean'], digits)} ({_ci(d, 95, digits)}), over {d['n']} files.")
         d = r["current minus research"]
         L.append(f"- The current pair's gap minus the research pair's: {_f(d['mean'], digits)} ({_ci(d, 95, digits)}), over {d['n']} files.")
         for m, d in r["carry-over"].items():
-            held = {True: " Within the margin.", False: " Outside the margin."}.get(d.get("holds"), "")
+            held = {"within": " Within the margin.", "outside": " Outside the margin.", "incomplete": " Incomplete: a run's file has no grid jump."}.get(d.get("check"), "")
             L.append(
                 f"- Carry-over, {MODELS[m]['id']}: grid minus the research runs' own jump, over {d['n']} files: "
                 f"{_f(d['mean'], digits)} ({_ci(d, 95, digits)}), against a mean research jump of {_f(d['research_mean'], digits)}.{held}"
@@ -210,7 +221,7 @@ def attempt_counts() -> list[dict]:
 
 
 def run() -> str:
-    batches.check_registration()
+    registration.check()
     results = analyze(load(), json.loads((paths.DESIGN / "reference.json").read_text()))
     counts = attempt_counts()
     text = report(results, counts)

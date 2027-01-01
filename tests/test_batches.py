@@ -9,13 +9,14 @@ import json
 import pytest
 from mock import API, answer, fenced, keys_of, reply
 
-from cutoff import batches, design, paths, providers
+from cutoff import batches, design, paths, providers, registration
 from cutoff.jump import KEYS
 
 
 @pytest.fixture(autouse=True)
 def study(tmp_path, monkeypatch):
-    """MOCK prompts with their own table, and a MOCK registration."""
+    """MOCK prompts with their own table. tests/test_registration.py tests the registration itself."""
+    monkeypatch.setattr(registration, "check", lambda: None)
     real = paths.DESIGN
     monkeypatch.setattr(paths, "DESIGN", tmp_path / "design")
     paths.DESIGN.mkdir()
@@ -28,23 +29,19 @@ def study(tmp_path, monkeypatch):
             text = f"MOCK prompt {p}"
             (paths.PRIVATE / "prompts" / f"{p}.md").write_text(text)
             w.writerow([p, 30_000, hashlib.sha256(text.encode()).hexdigest()])
-    paths.PREREG.mkdir(parents=True)
-    line = hashlib.sha256((paths.ROOT / "pyproject.toml").read_bytes()).hexdigest() + "  pyproject.toml\n"
-    (paths.PREREG / "SHA256SUMS").write_text(line)
-    (paths.PREREG / "SHA256SUMS.ots").write_text("MOCK")
 
 
-def send(model, api, cap=1000.0, limit=None):
+def send(model, api, cap=10_000.0, limit=None):
     return batches.send(model, cap, "MOCK-org", limit, api)
 
 
 def test_a_run_goes_first_batch_then_rest_then_closes():
     for model in design.MODELS:
         api = API(model)
-        assert "sent 14 contexts" in send(model, api)
+        assert "sent 14 of 14 open contexts" in send(model, api)
         assert send(model, api) == f"{model}: nothing to send"  # the rest waits for the first batch
         batches.collect(model, api)
-        assert "sent 210 contexts" in send(model, api)
+        assert "sent 210 of 210 open contexts" in send(model, api)
         batches.collect(model, api)
         assert send(model, api) == f"{model}: nothing to send"
         assert batches.open_contexts(model) == [] == batches.waiting()
@@ -78,7 +75,7 @@ def test_three_failed_answers_close_a_context_and_lost_replies_never_do(model):
     api = API(model, script)
     send(model, api)
     batches.collect(model, api)
-    for _ in range(3):  # the lost context holds the rest back until it comes back
+    for _ in range(2):  # the lost context holds the rest back until it comes back
         assert [c["context"] for c in batches.choose(model)] == [lost]
         send(model, api)
         batches.collect(model, api)
@@ -88,7 +85,7 @@ def test_three_failed_answers_close_a_context_and_lost_replies_never_do(model):
         batches.collect(model, api)
     mine = [a for a in batches.attempts() if a["context"] == bad]
     assert [a["state"] for a in mine] == ["failed"] * 3 and {a["problem"] for a in mine} == {"no JSON object"}
-    assert [a["state"] for a in batches.attempts() if a["context"] == lost] == ["none"] * 4 + ["passed"]
+    assert [a["state"] for a in batches.attempts() if a["context"] == lost] == ["none"] * 3 + ["passed"]
     assert batches.open_contexts(model) == []
 
 
@@ -101,48 +98,122 @@ def test_the_rest_stays_back_when_too_few_first_answers_pass():
         send("sol61", api)
 
 
-def test_nothing_goes_out_past_the_cap_or_on_another_organizations_key():
+def test_twelve_first_answers_are_enough():
+    first = [c["context"] for c in batches.choose("sol61")]
+    api = API("sol61", lambda c: ("answer", "MOCK") if c in first[:2] else ("answer", fenced(answer(keys_of(c)))))
+    send("sol61", api)
+    batches.collect("sol61", api)
+    assert "sent 212 of 212" in send("sol61", api)
+
+
+@pytest.mark.parametrize("cap", [float("nan"), float("inf"), 0, -5])
+def test_a_cap_must_be_a_positive_number(cap):
+    with pytest.raises(SystemExit, match="cap must be"):
+        send("opus55", API("opus55"), cap=cap)
+
+
+def test_nothing_goes_out_on_another_organizations_key():
     api = API("opus55", org="MOCK-other")
-    with pytest.raises(SystemExit, match="cap"):
-        send("opus55", api, cap=1.0)
     with pytest.raises(SystemExit, match="organization"):
         send("opus55", api)
     assert api.sent == {} and batches.sent() == []
 
 
-def test_the_cap_counts_money_spent_and_batches_still_out():
+def test_an_unregistered_design_sends_nothing(monkeypatch):
+    def refuse():
+        raise SystemExit("MOCK not registered")
+
+    monkeypatch.setattr(registration, "check", refuse)
     api = API("opus55")
-    send("opus55", api, limit=7)
-    one = batches.estimate("opus55", [batches.contexts()[c] for c in batches.sent()[0]["contexts"]])
-    with pytest.raises(SystemExit, match="cap"):
-        send("opus55", api, cap=one * 1.5)
-    batches.collect("opus55", api)
-    assert batches.spent("opus55") == pytest.approx(7 * (1000 * 2 + 200 * 10) / 1e6)
-
-
-def test_the_cap_covers_every_model_of_a_provider():
-    first, second = API("sol61"), API("sol62")
-    send("sol61", first)
-    each = batches.estimate("sol62", batches.choose("sol62"))
-    with pytest.raises(SystemExit, match="openai.*cap"):
-        send("sol62", second, cap=1.5 * each)  # sol61's batch is still out
-    batches.collect("sol61", first)
-    left = batches.spent("sol61")
-    with pytest.raises(SystemExit, match="openai.*cap"):
-        send("sol62", second, cap=each + left / 2)
-    send("opus55", API("opus55"), cap=3 * each)  # the other provider has its own cap
-    assert "sent 14" in send("sol62", second, cap=each + 2 * left)
-
-
-def test_nothing_goes_out_unregistered_or_after_a_registered_file_changes():
-    api = API("opus55")
-    (paths.PREREG / "SHA256SUMS").write_text("0" * 64 + "  pyproject.toml\n")
-    with pytest.raises(SystemExit, match="differs from the registered"):
-        send("opus55", api)
-    (paths.PREREG / "SHA256SUMS.ots").unlink()
-    with pytest.raises(SystemExit, match="not registered"):
+    with pytest.raises(SystemExit, match="MOCK not registered"):
         send("opus55", api)
     assert api.sent == {}
+
+
+def test_a_send_takes_only_what_fits_under_the_cap_if_every_reply_runs_to_its_limit():
+    """The providers' bill, at the worst, never passes the cap, whatever mix of models and batches is out."""
+    limit = (20_000, design.MAX_OUTPUT_TOKENS, 0)  # 30,000 characters is at most 20,000 tokens
+    api = {m: API(m) for m in design.MODELS}
+    for a in api.values():
+        a.tokens = limit
+    one = batches.ceiling(next(c for c in batches.contexts().values() if c["model"] == "sol61"))
+    assert one == pytest.approx(providers.cost("sol61", *limit[:2]))
+    cap = 20.5 * one
+    assert "sent 14 of 14" in send("sol61", api["sol61"], cap)
+    assert "sent 6 of 14" in send("sol62", api["sol62"], cap)  # sol61's batch is still out
+    with pytest.raises(SystemExit, match="openai.*cap"):
+        send("sol62", api["sol62"], cap)
+    for m in ("sol61", "sol62"):
+        batches.collect(m, api[m])
+    with pytest.raises(SystemExit, match="openai.*cap"):
+        send("sol62", api["sol62"], cap)
+    assert 19 * one < batches.spent("sol61") + batches.spent("sol62") <= cap
+    assert "sent 14 of 14" in send("opus55", api["opus55"], 15 * batches.ceiling(batches.choose("opus55")[0]))
+
+
+def test_cheap_replies_free_room_under_the_cap():
+    api = API("sol61")
+    cap = 14.5 * batches.ceiling(batches.choose("sol61")[0])
+    send("sol61", api, cap)
+    batches.collect("sol61", api)
+    assert "sent 14 of 210" in send("sol61", api, cap)
+
+
+def test_two_sends_at_once_cannot_both_go_out():
+    class Second(API):
+        """Another send starts while this one is talking to the provider."""
+
+        def send(self, lines):
+            for act in (lambda: send("opus55", other), lambda: batches.collect("opus55", other)):
+                with pytest.raises(SystemExit, match="another send or collect"):
+                    act()
+            return super().send(lines)
+
+    other, api = API("opus55"), Second("opus55")
+    send("opus55", api)
+    assert other.sent == {} and len(batches.sent()) == 1
+
+
+@pytest.mark.parametrize("broken", ["before the tables", "between the tables"])
+def test_a_crash_while_collecting_pays_for_nothing_twice(monkeypatch, broken):
+    api = API("sol61")
+    send("sol61", api)
+    write, calls = batches._write, []
+
+    def crash(path, text):
+        calls.append(path.name)
+        if len(calls) > (3 if broken == "before the tables" else 4):  # two tables on entry, then the raw lines
+            raise KeyboardInterrupt
+        write(path, text)
+
+    monkeypatch.setattr(batches, "_write", crash)
+    with pytest.raises(KeyboardInterrupt):
+        batches.collect("sol61", api)
+    monkeypatch.setattr(batches, "_write", write)
+    assert list((paths.PRIVATE / "raw").iterdir())
+    assert "sent 210 of 210" in send("sol61", api)
+    assert sum(a["state"] == "passed" for a in batches.attempts()) == 14
+    sent = [x["custom_id"] for lines in api.sent.values() for x in lines]
+    assert len(sent) == len(set(sent)) == 224
+
+
+def test_a_copy_without_the_private_store_keeps_its_tables_and_sends_nothing():
+    api = API("sol61")
+    send("sol61", api)
+    batches.collect("sol61", api)
+    before = (paths.OUTPUTS / "attempts.csv").read_bytes()
+    (paths.PRIVATE / "batches.jsonl").unlink()
+    with pytest.raises(SystemExit, match="not the study's own store"):
+        send("sol61", api)
+    assert (paths.OUTPUTS / "attempts.csv").read_bytes() == before
+
+
+def test_a_record_that_names_a_send_twice_stops_everything():
+    send("opus55", API("opus55"))
+    log = paths.PRIVATE / "batches.jsonl"
+    log.write_text(log.read_text() * 2)
+    with pytest.raises(SystemExit, match="names a send twice"):
+        send("sol61", API("sol61"))
 
 
 def test_a_changed_prompt_stops_the_send():
@@ -163,6 +234,22 @@ def test_a_broken_send_stops_every_later_one():
         with pytest.raises(SystemExit, match="broke off"):
             send(model, API(model))
     assert batches.collect("opus55", API("opus55")) == []
+    with (paths.PRIVATE / "batches.jsonl").open("a") as f:  # a person finds that no batch was made
+        f.write(json.dumps({"send": 1, "batch": batches.NO_BATCH}) + "\n")
+    assert "sent 14 of 14" in send("opus55", API("opus55"))
+    assert [b["send"] for b in batches.sent()] == [2]
+
+
+@pytest.mark.parametrize("extra", ["sol-1_sol61_grid_r1", "MOCK"])
+def test_a_result_for_a_context_that_was_not_sent_stops_the_collection(extra):
+    class Extra(API):
+        def fetch(self, batch):
+            return super().fetch(batch)[1:] + [reply(self.model, extra, "MOCK")]
+
+    api = Extra("sol61")
+    send("sol61", api)
+    with pytest.raises(SystemExit, match="do not match the contexts sent"):
+        batches.collect("sol61", api)
 
 
 def test_a_running_batch_waits_and_collecting_twice_changes_nothing():
@@ -210,6 +297,27 @@ def test_problems_never_quote_the_model():
     text = fenced(answer(p="MOCK SECRET")) + "MOCK SECRET"
     attempt, _ = batches.grade(providers.read_anthropic(reply("opus55", context["context"], text)), context)
     assert attempt["state"] == "failed" and "SECRET" not in json.dumps(attempt)
+
+
+def test_a_refusal_fails_even_when_it_holds_a_whole_answer():
+    context = batches.contexts()["opus-1_opus55_grid_r1"]
+    line = reply("opus55", context["context"], fenced(answer()))
+    line["result"]["message"]["stop_reason"] = "refusal"
+    assert batches.grade(providers.read_anthropic(line), context)[0]["state"] == "failed"
+
+
+def test_an_expired_openai_request_is_no_reply():
+    line = {"id": "MOCK", "custom_id": "MOCK", "response": None, "error": {"code": "batch_expired", "message": "MOCK"}}
+    assert providers.read_openai(line)["state"] == "none"
+
+
+def test_openai_commentary_is_not_the_answer():
+    line = reply("sol61", "MOCK", fenced(answer(p=0.7)))
+    final = line["response"]["body"]["output"][1]
+    draft = {"type": "message", "phase": "commentary", "content": [{"type": "output_text", "text": fenced(answer(p=0.2))}]}
+    for phase in ("final_answer", None):
+        line["response"]["body"]["output"] = [draft, {**final, "phase": phase}, draft]
+        assert providers.read_openai(line)["text"] == final["content"][0]["text"]
 
 
 def test_an_openai_refusal_is_a_failed_answer():

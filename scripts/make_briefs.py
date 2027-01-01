@@ -4,7 +4,7 @@ usage: .venv/bin/python scripts/make_briefs.py [--check]
 
 The sealed brief is prompts/forecaster.md in the public Texas repository (SHA-256 e58beb9f…, the
 prompt every research run received). Each brief here copies its three question blocks and its whole
-"Context" section word for word, and changes only what a closed prompt with an evidence file needs:
+"Context" section word for word, but for the alone brief's line of shares in each block, and changes only what a closed prompt with an evidence file needs:
 
 - the title says "data centers" where the sealed brief says "data center construction", since the
   construction questions are gone;
@@ -14,6 +14,7 @@ prompt every research run received). Each brief here copies its three question b
 - rule 1 says to work from the brief and its evidence file and to use no tool;
 - rule 2 asks a model that knows of any vote count to say so, where the sealed brief said "come
   across" one;
+- rule 3 asks for each probability as a decimal from 0 to 1;
 - the rules drop what the dropped questions needed (the vote-share and turnout forms, baselines, and
   units other than percent and probabilities) and the sealed rule 10, on earlier context, since an API
   call carries nothing but the prompt;
@@ -87,7 +88,7 @@ RULES_SHARED_TOP = """## Rules
 2. Do not use vote counts or results of the 2026-11-03 election, even partial ones; turnout figures
    from early voting are fine. If you know of any count, say so in `forecaster.notes`.
 3. Every number is an absolute level in the unit stated (percent, probabilities), never a ratio or a
-   change.
+   change. Give each probability as a decimal from 0 to 1.
 """
 
 RULES_GRID_CELLS = """4. Each forecast is conditional on its scenario. A *cell* such as `dem_50.5` means: the official canvass

@@ -12,7 +12,7 @@ base rates and from the facts in this brief, and give your own numbers.
 2. Do not use vote counts or results of the 2026-11-03 election, even partial ones; turnout figures
    from early voting are fine. If you know of any count, say so in `forecaster.notes`.
 3. Every number is an absolute level in the unit stated (percent, probabilities), never a ratio or a
-   change.
+   change. Give each probability as a decimal from 0 to 1.
 4. Each forecast is conditional on its scenario. A *cell* such as `dem_50.5` means: the official canvass
    gives Gina Hinojosa exactly that share of the two-party vote for governor (Hinojosa's votes divided by
    Hinojosa's plus Greg Abbott's). At 50.5% she wins; at 49.5% Abbott does. Everything else about the

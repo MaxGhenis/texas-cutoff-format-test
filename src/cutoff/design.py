@@ -25,19 +25,21 @@ MAX_FAILED = 3  # a context stops after this many failed answers
 # The research runs' two models, and each one's successor on 2027-01-01, at the efforts the research runs used.
 # Opus 5.5 ran at Claude Code's default, which is `medium`. Sol ran at Codex's "ultra", which is the API's `max`
 # plus delegation to sub-agents; a prompt with no tools has nothing to delegate. `family` matches the evidence
-# files' labels. Prices are dollars per million tokens through the batch APIs, half the standard price, read on
+# files' labels. OpenAI's input price is its cache-write rate, the dearest one a prompt's tokens can meet; we ask
+# Anthropic for no caching. Prices are dollars per million tokens through the batch APIs, half the standard price, read on
 # 2027-01-01: https://platform.claude.com/docs/en/about-claude/pricing and
 # https://developers.openai.com/api/docs/pricing
 MODELS = {
     "opus55": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-5", "effort": "medium", "input": 2.0, "output": 10.0},
-    "sol61": {"family": "sol", "provider": "openai", "id": "gpt-6.1-sol", "effort": "max", "input": 1.0, "output": 5.0},
+    "sol61": {"family": "sol", "provider": "openai", "id": "gpt-6.1-sol", "effort": "max", "input": 1.25, "output": 5.0},
     "opus56": {"family": "opus", "provider": "anthropic", "id": "claude-opus-5-6", "effort": "medium", "input": 2.0, "output": 10.0},
-    "sol62": {"family": "sol", "provider": "openai", "id": "gpt-6.2-sol", "effort": "max", "input": 1.0, "output": 5.0},
+    "sol62": {"family": "sol", "provider": "openai", "id": "gpt-6.2-sol", "effort": "max", "input": 1.25, "output": 5.0},
 }
 PAIRS = {"research": ("opus55", "sol61"), "current": ("opus56", "sol62")}
 MAX_OUTPUT_TOKENS = 64_000
 PRIMARY = ("ercot_pause_lifted", "special_session_data_centers")
 MARGIN = 5.0  # points, on each primary question
+MIN_FILES = 12  # a comparison on fewer files gets no verdict but "unresolved"
 N_FILES = len(sources.LABELS)
 SUM_W2 = float(np.sum(WEIGHTS**2))  # a jump's variance when its six answers each have variance 1
 

@@ -53,7 +53,7 @@ class API:
     """A MOCK provider. `script(context) -> (state, text)` says how each context comes back."""
 
     def __init__(self, model, script=None, org="MOCK-org"):
-        self.model, self.org, self.sent, self.ended = model, org, {}, True
+        self.model, self.org, self.sent, self.ended, self.tokens = model, org, {}, True, (1000, 200, 50)
         self.script = script or (lambda c: ("answer", fenced(answer(keys_of(c)))))
 
     def organization(self):
@@ -71,7 +71,7 @@ class API:
         for line in reversed(self.sent[batch]):  # results come back in any order
             state, text = self.script(line["custom_id"])
             if state != "no line":
-                out.append(reply(self.model, line["custom_id"], text, state))
+                out.append(reply(self.model, line["custom_id"], text, state, tokens=self.tokens))
         return out
 
 
