@@ -287,7 +287,8 @@ def test_a_carry_over_mean_exactly_at_the_margin_is_within_it(nudge, want):
     q = "special_session_data_centers"
     off = dict(zip(sources.SOL, (2983 / 91 + nudge, -2073 / 91, 5, 5, 5, 5)))
     j = {(q, f, "sol61", "grid"): REFERENCE["runs"][f]["questions"][q]["signed"] + d for f, d in off.items()}
-    assert A.carry_over(j, q, "sol61", REFERENCE, 5.0)["check"] == want
+    got = A.carry_over(j, q, "sol61", REFERENCE, 5.0)
+    assert got["check"] == want and (got["mean"] == 5) == (want == "within")
 
 
 def test_the_report_lists_lost_results_apart_from_attempts_with_no_reply(monkeypatch):

@@ -151,6 +151,20 @@ def read_openai(line: dict) -> dict:
     return record(cid, "answer", text, "", body["model"], tokens)
 
 
+def result_lines(text: str, replies: bool = False) -> list:
+    """The lines of a downloaded file. One that is no JSON object stays the text it was, and so does one that sits in
+    a file of `replies` and holds none: nobody can then read it as "no reply"."""
+    out = []
+    for raw in text.split("\n"):  # a reply can hold other characters that `splitlines` breaks at
+        try:
+            line = json.loads(raw)
+        except (ValueError, RecursionError):
+            line = None
+        if raw.strip():
+            out.append(line if isinstance(line, dict) and (line.get("response") or not replies) else raw)
+    return out
+
+
 class Anthropic:
     """The key comes from ANTHROPIC_API_KEY."""
 
@@ -171,9 +185,12 @@ class Anthropic:
         b = self.client.messages.batches.retrieve(batch)
         if b.processing_status != "ended":
             return None
-        lines = [r.model_dump(mode="json") for r in self.client.messages.batches.results(batch)]
-        replies, n = sum((x.get("result") or {}).get("type") == "succeeded" for x in lines), b.request_counts
-        facts = {"ran": True, "made": n.succeeded, "replies": replies, "failed": n.errored + n.expired + n.canceled, "errors": len(lines) - replies, "usage": None}
+        # The bytes as they came, since the SDK's own reader stops at the first line that it cannot parse.
+        lines = result_lines(self.client.messages.batches.results(batch).http_response.read().decode(errors="replace"))
+        replies, n = sum(isinstance(x, dict) and part(x, "result").get("type") == "succeeded" for x in lines), b.request_counts
+        failed = [getattr(n, k, None) for k in ("errored", "expired", "canceled")]
+        failed = sum(failed) if all(type(x) is int for x in failed) else None
+        facts = {"ran": True, "made": getattr(n, "succeeded", None), "replies": replies, "failed": failed, "errors": len(lines) - replies, "usage": None}
         return {"facts": facts, "lines": lines}
 
 
@@ -201,24 +218,13 @@ class OpenAI:
             return None
         for e in (b.errors.data or []) if b.errors else []:  # why OpenAI refused the whole batch, before any model ran
             print(f"{batch}: {e.code if re.fullmatch(r'[A-Za-z_]+', str(e.code)) else 'an error of an unknown form'}")
-        replies, errors = self._lines(b.output_file_id, True), self._lines(b.error_file_id, False)
+        replies, errors = (
+            result_lines(self.client.files.content(file).text, kind) if file else []
+            for file, kind in ((b.output_file_id, True), (b.error_file_id, False))
+        )
         made, failed = (getattr(b.request_counts, k, None) for k in ("completed", "failed"))
         facts = {"ran": b.status != "failed", "made": made, "replies": len(replies), "failed": failed, "errors": len(errors)}
-        return {"facts": facts | {"usage": b.usage.model_dump(mode="json") if b.usage else None}, "lines": replies + errors}
-
-    def _lines(self, file: str | None, replies: bool) -> list:
-        """A result file's lines. One that is no JSON object, or that sits among the replies and holds none, stays
-        the text it was, which nobody can read as "no reply"."""
-        out = []
-        # Split on the newline alone: a reply's text can hold other characters that `splitlines` breaks at.
-        for text in self.client.files.content(file).text.split("\n") if file else []:
-            try:
-                line = json.loads(text)
-            except ValueError:
-                line = None
-            if text.strip():
-                out.append(line if isinstance(line, dict) and (line.get("response") or not replies) else text)
-        return out
+        return {"facts": facts | {"usage": b.usage.model_dump(mode="json", warnings=False) if b.usage else None}, "lines": replies + errors}
 
 
 READ = {"anthropic": read_anthropic, "openai": read_openai}

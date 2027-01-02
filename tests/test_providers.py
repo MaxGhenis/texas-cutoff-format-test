@@ -15,13 +15,17 @@ from cutoff import design, providers
 ANTHROPIC, OPENAI = providers.Anthropic, providers.OpenAI
 
 
+def jsonl(lines) -> str:
+    return "".join((x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)) + "\n" for x in lines)
+
+
 class Client:
     """A MOCK SDK client that records each paid call and the retries it allowed."""
 
     def __init__(self, batch=None, results=(), files=None):
         self.calls, self.retries = [], "the SDK's default"
         create = lambda **k: self.calls.append(("batch", self.retries, k)) or NS(id="MOCK-batch")  # noqa: E731
-        api = NS(create=create, retrieve=lambda i: batch, results=lambda i: [NS(model_dump=lambda mode, x=x: x) for x in results])
+        api = NS(create=create, retrieve=lambda i: batch, results=lambda i: NS(http_response=NS(read=lambda: jsonl(results).encode())))
         self.messages, self.batches = NS(batches=api), api
         self.files = NS(create=self._upload, content=lambda i: NS(text=files[i]))
 
@@ -86,10 +90,43 @@ def test_openai_keeps_a_line_it_cannot_take_at_its_word_as_text():
             providers.read_openai(x)
 
 
-def test_an_anthropic_line_without_a_result_still_comes_back():
+@pytest.mark.parametrize("counts", [None, NS(succeeded=1, errored=None, expired=0, canceled=0)])
+def test_anthropic_counts_that_are_missing_come_back_as_none(counts):
+    line = reply("opus55", "MOCK-1", "MOCK")
+    got = adapter(ANTHROPIC, Client(NS(processing_status="ended", request_counts=counts), [line])).fetch("MOCK")
+    assert got["lines"] == [line] and got["facts"]["failed"] is None
+
+
+def test_an_anthropic_line_of_an_unknown_form_still_comes_back():
     counts = NS(succeeded=1, errored=0, expired=0, canceled=0)
-    got = adapter(ANTHROPIC, Client(NS(processing_status="ended", request_counts=counts), [{"custom_id": "MOCK"}])).fetch("MOCK")
-    assert got["lines"] == [{"custom_id": "MOCK"}] and got["facts"]["replies"] == 0
+    odd = [{"custom_id": "MOCK"}, {"custom_id": "MOCK", "result": "MOCK"}, '{"custom_id": "MOCK', "[]"]
+    got = adapter(ANTHROPIC, Client(NS(processing_status="ended", request_counts=counts), odd)).fetch("MOCK")
+    assert got["lines"] == odd and got["facts"]["replies"] == 0
+
+
+@pytest.mark.parametrize("model", ["opus55", "sol61"])
+def test_a_download_cut_short_comes_back_through_the_real_sdk(model):
+    """The installed SDK over a MOCK network: one whole reply, then one that breaks off inside a character."""
+    provider = design.MODELS[model]["provider"]
+    sdk = pytest.importorskip(provider)
+    web = pytest.importorskip(next(m.__name__.split(".")[0] for m in (sdk._base_client.httpx2,)) if hasattr(sdk._base_client, "httpx2") else "httpx")
+    good = {**reply(model, "MOCK-1", "MOCK \u2028 \x85 é"), "note": "é"}
+    cut = json.dumps(reply(model, "MOCK-2", "é"), ensure_ascii=False).encode()
+    data = json.dumps(good, ensure_ascii=False).encode() + b"\n" + cut[: cut.index("é".encode()) + 1]
+    url = "https://api.anthropic.com/v1/messages/batches/MOCK/results"
+    batch = {"id": "MOCK", "status": "completed", "output_file_id": "MOCK-file", "request_counts": {"completed": 2, "failed": 0, "total": 2}}
+    if provider == "anthropic":
+        batch = {"id": "MOCK", "processing_status": "ended", "results_url": url, "request_counts": {"succeeded": 2, "errored": 0, "expired": 0, "canceled": 0, "processing": 0}}
+
+    def network(request):
+        file = request.url.path.endswith(("/results", "/content"))
+        return web.Response(200, content=data) if file else web.Response(200, json=batch)
+
+    client = {"anthropic": "Anthropic", "openai": "OpenAI"}[provider]
+    client = getattr(sdk, client)(api_key="MOCK", http_client=web.Client(transport=web.MockTransport(network)))
+    got = adapter({"anthropic": ANTHROPIC, "openai": OPENAI}[provider], client).fetch("MOCK")
+    assert got["lines"][0] == good and len(got["lines"]) == 2 and isinstance(got["lines"][1], str)
+    assert got["facts"]["made"] == 2 and providers.READ[provider](got["lines"][0])["text"] == "MOCK \u2028 \x85 é"
 
 
 @pytest.mark.parametrize("status", ["validating", "in_progress", "finalizing", "cancelling"])
@@ -112,7 +149,7 @@ def test_openai_returns_replies_and_errors_from_a_batch_that_has_stopped(status)
     assert fetch() == {"facts": facts, "lines": [good, bad]}
     assert fetch(err=None) == {"facts": facts | {"errors": 0}, "lines": [good]}
     assert fetch(out=None) == {"facts": facts | {"replies": 0}, "lines": [bad]}
-    assert fetch(usage=NS(model_dump=lambda mode: usage))["facts"]["usage"] == usage
+    assert fetch(usage=NS(model_dump=lambda **k: usage))["facts"]["usage"] == usage
 
 
 @pytest.mark.parametrize("code, want", [("MOCK_code", "MOCK_code"), ("MOCK text 0.37", "an error of an unknown form"), (None, "None")])

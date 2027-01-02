@@ -334,12 +334,85 @@ def test_a_line_cut_short_by_a_crash_stops_everything_until_it_is_deleted():
     send("sol61", api)
     batches.collect("sol61", api=api)
     whole = log.read_text()
+    before = "".join(whole.splitlines(keepends=True)[:2])
+    (paths.OUTPUTS / "record.jsonl").write_text(before)  # the crash came before the copy
     log.write_text(whole[:-20])
     with pytest.raises(SystemExit, match="line 3 of .* is broken"):
         batches.collect("sol61", api=api)
-    log.write_text("".join(whole.splitlines(keepends=True)[:2]))  # as OPERATING.md says
-    (paths.OUTPUTS / "batches.csv").write_text((paths.OUTPUTS / "batches.csv").read_text().replace(json.loads(whole.splitlines()[2])["raw"], ""))
+    log.write_text(before)  # as OPERATING.md says
     assert "14 passed" in batches.collect("sol61", api=api)[0] and log.read_text() == whole
+
+
+def test_a_line_that_lost_only_its_line_break_is_mended():
+    api, log = API("sol61"), paths.PRIVATE / "batches.jsonl"
+    send("sol61", api)
+    batches.collect("sol61", api=api)
+    log.write_text(log.read_text()[:-1])
+    (paths.OUTPUTS / "record.jsonl").write_text("".join(log.read_text().splitlines(keepends=True)[:2]))
+    assert batches.collect("sol61", api=api) == [] and "sent 210 of 210" in send("sol61", api)
+    assert [len(json.loads(x)) for x in log.read_text().splitlines()] == [4, 2, 2, 4, 2]
+
+
+@pytest.mark.parametrize("when", ["organization", "send"])
+def test_a_record_lost_during_a_send_stops_it_and_its_copy_brings_it_back(when):
+    log = paths.PRIVATE / "batches.jsonl"
+
+    class Loses(API):
+        lose = None
+
+        def organization(self):
+            if self.lose == "organization":
+                log.unlink()
+            return super().organization()
+
+        def send(self, lines):
+            if self.lose == "send":
+                log.unlink()
+            return super().send(lines)
+
+    api = Loses("sol61")
+    send("sol61", api)
+    batches.collect("sol61", api=api)
+    api.lose = when
+    for _ in range(2):
+        with pytest.raises(SystemExit, match="not the study's own store"):
+            send("sol61", api)
+    assert not log.exists() and len(api.sent) == (1 if when == "organization" else 2) and len(batches.attempts()) == 14
+    log.write_text((paths.OUTPUTS / "record.jsonl").read_text())
+    api.lose = None
+    if when == "send":  # the copy was made before the batch went out, so it holds the send's contexts
+        with pytest.raises(SystemExit, match="broke off"):
+            send("sol61", api)
+        with log.open("a") as f:
+            f.write(json.dumps({"send": 2, "batch": "MOCK-sol61-2"}) + "\n")
+        assert "210 passed" in batches.collect("sol61", api=api)[0]
+    else:
+        assert "sent 210 of 210" in send("sol61", api)
+    sent = [x["custom_id"] for lines in api.sent.values() for x in lines]
+    assert len(sent) == len(set(sent)) == 224
+
+
+def test_a_person_can_take_an_earlier_download():
+    api = Odd("sol61")
+    send("sol61", api)
+    api.change = unlisted
+    batches.collect("sol61", api=api)
+    whole = next((paths.PRIVATE / "raw").iterdir()).read_text()
+    api.change = dropped
+    batches.collect("sol61", api=api)
+    with (paths.PRIVATE / "batches.jsonl").open("a") as f:
+        f.write(json.dumps({"send": 1, "raw": batches.sha(whole)}) + "\n")
+    assert "sent 210 of 210" in send("sol61", api) and len(contexts_in("passed")) == 14
+
+
+def test_an_error_while_asking_whose_key_it_is_prints_no_provider_text():
+    class Fails(API):
+        def organization(self):
+            raise ConnectionError("MOCK SECRET 0.37")
+
+    with pytest.raises(SystemExit, match="ConnectionError") as e:
+        send("opus55", Fails("opus55"))
+    assert "0.37" not in str(e.value) and not (paths.PRIVATE / "batches.jsonl").exists()
 
 
 @pytest.mark.parametrize("limit", [0, -1])

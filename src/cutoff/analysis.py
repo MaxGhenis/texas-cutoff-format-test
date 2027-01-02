@@ -85,13 +85,13 @@ def summarize(values, margin: float | None = None) -> dict:
     p-value of the two one-sided tests that the mean lies inside plus or minus the margin. When every value is the
     same there is no spread to test against: a one-sided p-value is then 0 if the mean lies on the claimed side
     of the bound, and 1 if it lies on the bound or past it."""
-    x = np.round(np.asarray(list(values), dtype=float), PLACES)
-    n = len(x)
+    whole = [round(v * 10**PLACES) for v in values]  # in billionths of a point, which add up exactly
+    x, n = np.array(whole) / 10**PLACES, len(whole)
     if n < 2:
-        return {"n": n, "mean": float(x.mean()) if n else None}
-    mean, se, df = math.fsum(x) / n, float(x.std(ddof=1) / math.sqrt(n)), n - 1
+        return {"n": n, "mean": float(x[0]) if n else None}
+    mean, se, df = sum(whole) / (10**PLACES * n), float(x.std(ddof=1) / math.sqrt(n)), n - 1
     if x.min() == x.max():
-        mean, se = float(x[0]), 0.0  # exactly, since a sum can round
+        se = 0.0  # exactly, since a deviation can round
     out = {"n": n, "mean": mean, "se": se}
     for level in (90, 95):
         half = float(stats.t.ppf(0.5 + level / 200, df)) * se
@@ -173,9 +173,7 @@ def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | Non
     out["by_file"] = each
     out["own files"] = compare({k: v for k, v in j.items() if k[1] in runs}, q, (model,))
     if margin is not None:
-        # In whole billionths of a point, since a mean of floats can land a hair past a margin that it equals.
-        total = abs(sum(round(d * 10**PLACES) for d in each.values()))
-        out["check"] = "incomplete" if len(own) < len(runs) else "within" if total <= margin * 10**PLACES * len(own) else "outside"
+        out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin else "outside"
     return out
 
 

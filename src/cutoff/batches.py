@@ -12,10 +12,11 @@ most it could have cost, and it stays back until a person gives the result up as
   out again. OPERATING.md says when to write each, and what else to do when something breaks.
 - `PRIVATE/raw/` keeps every download under the start of its own SHA-256, so that none replaces another. Each holds
   the provider's own counts on its first line, then its result lines as they came. We save it before we read it.
-- `outputs/batches.csv` holds one row for each send, `outputs/attempts.csv` one for each context in each collected
-  batch, and `outputs/answers.csv` the numbers of each passed answer. `send` and `collect` first rewrite all three
-  from the private files, so a crash between two writes mends itself. Both stop when the private files no longer
-  hold what `outputs/batches.csv` says they did.
+- `outputs/record.jsonl` is a copy of the record, made after each new line and so before each batch goes out.
+  `outputs/batches.csv` holds one row for each send, `outputs/attempts.csv` one for each context in each collected
+  batch, and `outputs/answers.csv` the numbers of each passed answer. `send` and `collect` first rewrite all four
+  from the private files, so a crash between two writes mends itself. Both stop when the record no longer starts
+  with its copy, or when a download that the record names is missing or has changed.
 
 One `send` or `collect` runs at a time. `send` stays under its dollar cap even if every reply it has out, and
 every one it adds, runs to the output limit; what does not fit waits for the next send. A context is open until
@@ -116,11 +117,15 @@ def _raw(batch: str, digest: str):
     return paths.PRIVATE / "raw" / f"{batch}.{digest[:12]}.jsonl"
 
 
+def _text(path) -> str:
+    return path.read_text() if path.exists() else ""
+
+
 def ledger() -> list[dict]:
     """Every send: {"send", "model", "at", "contexts", "batch", "raw", "resend"}. "batch" is None after a broken
     send, and "raw" until we take the results."""
     out: dict[int, dict] = {}
-    for i, line in enumerate(_ledger().read_text().splitlines() if _ledger().exists() else [], 1):
+    for i, line in enumerate(_text(_ledger()).splitlines(), 1):
         try:
             d = json.loads(line)
         except ValueError:
@@ -160,9 +165,10 @@ def waiting() -> list[dict]:
 
 
 def _log(record: dict) -> None:
-    _ledger().parent.mkdir(parents=True, exist_ok=True)
+    _own_store()  # the record may have gone since this command began
+    text = _text(_ledger())
     with _ledger().open("a") as f:
-        f.write(json.dumps(record) + "\n")
+        f.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(record) + "\n")
         f.flush()
         os.fsync(f.fileno())
 
@@ -174,11 +180,9 @@ def _row(b: dict) -> dict:
 
 
 def _own_store() -> None:
-    """Stop unless the private files still hold everything that outputs/batches.csv says they did."""
-    mine = {r["send"]: r for r in map(_row, ledger())}
-    for r in _rows(paths.OUTPUTS / "batches.csv"):
-        if any(r[k] not in ("", mine.get(r["send"], {}).get(k)) for k in BATCHES[:-1]):
-            raise SystemExit(f"outputs/batches.csv and {_ledger()} disagree on send {r['send']}: this is not the study's own store, or not all of it")
+    """Stop unless the record still starts with its copy in outputs/, and every download it names is here unchanged."""
+    if not _text(_ledger()).startswith(_text(paths.OUTPUTS / "record.jsonl")):
+        raise SystemExit(f"{_ledger()} does not hold all of outputs/record.jsonl: this is not the study's own store, or not all of it")
     for b in sent():
         path = _raw(b["batch"], b["raw"]) if b["raw"] else None
         if path and not (path.exists() and sha(path.read_text()) == b["raw"]):
@@ -292,7 +296,10 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
         digests = {r["prompt"]: r["sha256"] for r in _design("prompts.csv")}
         lines = [providers.request(model, c["context"], prompt_text(c["prompt"], digests[c["prompt"]])) for c in chosen]
         api = api or providers.client(model)
-        found = api.organization()
+        try:
+            found = api.organization()
+        except Exception as e:
+            raise SystemExit(f"{model}: the provider did not say whose key this is ({type(e).__name__} {getattr(e, 'status_code', '')})") from None
         if not found or found != organization:
             raise SystemExit(f"{model}: the key belongs to organization {found!r}, not {organization!r}")
         n = len(ledger()) + 1
@@ -408,6 +415,7 @@ def rebuild() -> None:
             tried += [{**a, "batch": b["batch"]} for a, _ in got]
             values += [r for _, rows in got for r in rows]
         listed.append(row)
+    _write(paths.OUTPUTS / "record.jsonl", _text(_ledger()))
     _write(paths.OUTPUTS / "batches.csv", _csv(BATCHES, listed))
     _write(paths.OUTPUTS / "answers.csv", _csv(ANSWERS, values))
     _write(paths.OUTPUTS / "attempts.csv", _csv(ATTEMPTS, tried))
