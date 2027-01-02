@@ -281,6 +281,28 @@ def test_the_carry_over_check_is_two_sided(off, want):
         assert A.carry_over(j, "ercot_pause_lifted", "sol61", REFERENCE, 5.0)["check"] == "outside"
 
 
+@pytest.mark.parametrize("nudge, want", [(0, "within"), (1e-9, "outside")])
+def test_a_carry_over_mean_exactly_at_the_margin_is_within_it(nudge, want):
+    """Differences of 2983/91, -2073/91 and four of 5 average exactly 5, and floats add them up to a hair more."""
+    q = "special_session_data_centers"
+    off = dict(zip(sources.SOL, (2983 / 91 + nudge, -2073 / 91, 5, 5, 5, 5)))
+    j = {(q, f, "sol61", "grid"): REFERENCE["runs"][f]["questions"][q]["signed"] + d for f, d in off.items()}
+    assert A.carry_over(j, q, "sol61", REFERENCE, 5.0)["check"] == want
+
+
+def test_the_report_lists_lost_results_apart_from_attempts_with_no_reply(monkeypatch):
+    run_study(monkeypatch)
+    rows = batches.attempts()
+    first = next(r for r in rows if r["context"] == "opus-1_opus55_grid_r1")
+    early = [{**first, "state": s, "note": ""} for s in ("lost", "none", "lost")]
+    monkeypatch.setattr(batches, "attempts", lambda: early + rows)
+    assert "| opus55 | grid | 32 | 32 | 0 | 0 | 1 | 2 |" in A.run()
+
+
+def test_small_p_values_print_as_small_and_not_as_zero():
+    assert [A._p(p) for p in (0, 1e-9, 0.00049, 0.0005, 0.0304, 1)] == ["0.000", "<0.001", "<0.001", "0.001", "0.030", "1.000"]
+
+
 def test_the_report_says_when_the_verdict_does_not_speak_for_the_research_runs():
     off = {"opus55": 2, "sol61": 9}
 
@@ -370,7 +392,7 @@ def test_answers_that_knew_a_result_stay_in_and_the_analysis_runs_again_without_
     assert got["knew_results"] == [knew]
     assert gap(got["results"], q, "current")["mean"] == pytest.approx(162 / 182 * 50 / 2 / 2 / 16)  # one of 2 replicates, 2 models, 16 files
     assert gap(got["results_without_them"], q, "current")["mean"] == pytest.approx(0)
-    assert text.count("# Results") == 1 and "# The same, without the 1 answers" in text and text.count("## Answers") == 1
+    assert text.count("# Results") == 1 and "# The same, without the 1 answer whose note says its model knew" in text and text.count("## Answers") == 1
     listed.write_text("")
     assert "The same, without" not in A.run()
 

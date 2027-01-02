@@ -178,7 +178,8 @@ def test_two_analyses_agree_and_the_report_prints_the_right_numbers(monkeypatch)
             word = {(1, 1): "different, by less than the margin", (1, 0): "different", (0, 1): "equivalent", (0, 0): "unresolved"}[zero[q] < 0.05, same[q] < 0.05]
             seen[name, q] = word
             assert mine["verdict"] == word
-            line = f"Verdict for the {name} pair: **{word}** (Holm-adjusted p against zero {zero[q]:.3f}, for equivalence within 5 points {same[q]:.3f}; 90% interval {span(d, q, 90)})."
+            p, e = (f"{x:.3f}".replace("0.000", "<0.001") for x in (zero[q], same[q]))
+            line = f"Verdict for the {name} pair: **{word}** (Holm-adjusted p against zero {p}, for equivalence within 5 points {e}; 90% interval {span(d, q, 90)})."
             assert line in sections[q]
         printed = [f"{raw[q]['p_zero']:.3f}" != f"{zero[q]:.3f}" for q in raw]
         assert any(printed) or name == "research"  # the study can tell an adjusted p-value from a raw one
@@ -186,5 +187,5 @@ def test_two_analyses_agree_and_the_report_prints_the_right_numbers(monkeypatch)
     assert [got[ERCOT]["pairs"][p]["lacking"] for p in PAIR] == [{"sol-5": ["sol61 alone dem_44.0"]}, {"opus-3": ["sol62 alone dem_47.0"]}]
     for m in NAME:
         bad = {"sol61": (3, 9), "sol62": (2, 6)}.get(m, (0, 0))
-        assert f"| {m} | grid | 32 | 32 | 0 | 0 | {int(m == 'opus56')} |" in text
-        assert f"| {m} | alone | 192 | {192 - bad[0]} | {bad[0]} | {bad[1]} | 0 |" in text
+        assert f"| {m} | grid | 32 | 32 | 0 | 0 | {int(m == 'opus56')} | 0 |" in text
+        assert f"| {m} | alone | 192 | {192 - bad[0]} | {bad[0]} | {bad[1]} | 0 | 0 |" in text

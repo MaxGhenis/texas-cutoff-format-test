@@ -23,7 +23,7 @@ def main(argv=None) -> int:
     s.add_argument("--limit", type=int, help="send at most this many")
     c = sub.add_parser("collect", help="collect a model's finished batches")
     c.add_argument("model", choices=MODELS)
-    c.add_argument("--accept", action="store_true", help="take results that do not add up, and hold what we cannot read")
+    c.add_argument("--accept", metavar="BATCH", help="take this batch though its results do not add up, and hold what we cannot read")
     sub.add_parser("notes", help="print each note a passed answer left, once every context is closed")
     sub.add_parser("analyze", help="run the registered analysis, once every context is closed")
     a = p.parse_args(argv)

@@ -65,6 +65,33 @@ def test_anthropic_returns_an_ended_batch_with_the_providers_own_counts():
     assert fetch("ended") == {"lines": results, "facts": {"ran": True, "made": 2, "replies": 1, "failed": 12, "errors": 1, "usage": None}}
 
 
+def test_each_adapter_reads_its_own_organization_header():
+    for kind, header in ((ANTHROPIC, "anthropic-organization-id"), (OPENAI, "openai-organization")):
+        for headers, want in (({header: "MOCK-org", "MOCK": "other"}, "MOCK-org"), ({"organization": "MOCK"}, "")):
+            models = NS(with_raw_response=NS(list=lambda headers=headers, **k: NS(headers=headers)))
+            assert adapter(kind, NS(models=models)).organization() == want
+
+
+def test_openai_keeps_a_line_it_cannot_take_at_its_word_as_text():
+    """Cut short, no object, or among the replies with no reply in it: each stays text, which nobody can read."""
+    good, denied = reply("sol61", "MOCK-1", "MOCK"), {"custom_id": "MOCK-2", "response": None, "error": {"code": "MOCK"}}
+    odd = [json.dumps(good)[:50], "[]", json.dumps(denied)]
+    files = {"out": "\n".join([json.dumps(good), *odd]), "err": json.dumps(denied)}
+    batch = NS(status="completed", errors=None, output_file_id="out", error_file_id="err", request_counts=None, usage=None)
+    got = adapter(OPENAI, Client(batch, files=files)).fetch("MOCK")
+    assert got["lines"] == [good, *odd, denied]
+    assert got["facts"] == {"ran": True, "made": None, "replies": 4, "failed": None, "errors": 1, "usage": None}
+    for x in odd:
+        with pytest.raises(providers.UNREADABLE):
+            providers.read_openai(x)
+
+
+def test_an_anthropic_line_without_a_result_still_comes_back():
+    counts = NS(succeeded=1, errored=0, expired=0, canceled=0)
+    got = adapter(ANTHROPIC, Client(NS(processing_status="ended", request_counts=counts), [{"custom_id": "MOCK"}])).fetch("MOCK")
+    assert got["lines"] == [{"custom_id": "MOCK"}] and got["facts"]["replies"] == 0
+
+
 @pytest.mark.parametrize("status", ["validating", "in_progress", "finalizing", "cancelling"])
 def test_openai_waits_for_a_running_batch(status):
     assert adapter(OPENAI, Client(NS(status=status))).fetch("MOCK") is None
@@ -88,10 +115,11 @@ def test_openai_returns_replies_and_errors_from_a_batch_that_has_stopped(status)
     assert fetch(usage=NS(model_dump=lambda mode: usage))["facts"]["usage"] == usage
 
 
-def test_a_batch_that_openai_refuses_says_why_and_never_ran(capsys):
-    batch = NS(status="failed", errors=NS(data=[NS(code="MOCK_code")]), output_file_id=None, error_file_id=None, request_counts=NS(completed=0, failed=0), usage=None)
+@pytest.mark.parametrize("code, want", [("MOCK_code", "MOCK_code"), ("MOCK text 0.37", "an error of an unknown form"), (None, "None")])
+def test_a_batch_that_openai_refuses_says_why_and_never_ran(capsys, code, want):
+    batch = NS(status="failed", errors=NS(data=[NS(code=code)]), output_file_id=None, error_file_id=None, request_counts=NS(completed=0, failed=0), usage=None)
     got = adapter(OPENAI, Client(batch)).fetch("MOCK")
-    assert got["lines"] == [] and got["facts"]["ran"] is False and "MOCK_code" in capsys.readouterr().out
+    assert got["lines"] == [] and got["facts"]["ran"] is False and capsys.readouterr().out == f"MOCK: {want}\n"
 
 
 OK = {"status_code": 200, "body": {"status": "completed"}}
@@ -111,6 +139,7 @@ OK = {"status_code": 200, "body": {"status": "completed"}}
         {"response": {**OK, "body": {"status": "queued"}}},
         {"response": {**OK, "body": {}}},
         {"response": OK},
+        {"response": {**reply("sol61", "MOCK", "MOCK")["response"], "status_code": 500}},
     ],
 )
 def test_an_openai_line_that_says_nothing_clear_is_an_error_and_never_a_free_attempt(line):

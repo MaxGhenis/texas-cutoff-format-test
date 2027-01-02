@@ -173,7 +173,9 @@ def carry_over(j: dict, q: str, model: str, reference: dict, margin: float | Non
     out["by_file"] = each
     out["own files"] = compare({k: v for k, v in j.items() if k[1] in runs}, q, (model,))
     if margin is not None:
-        out["check"] = "incomplete" if len(own) < len(runs) else "within" if abs(out["mean"]) <= margin else "outside"
+        # In whole billionths of a point, since a mean of floats can land a hair past a margin that it equals.
+        total = abs(sum(round(d * 10**PLACES) for d in each.values()))
+        out["check"] = "incomplete" if len(own) < len(runs) else "within" if total <= margin * 10**PLACES * len(own) else "outside"
     return out
 
 
@@ -210,6 +212,10 @@ def _ci(d, level=95, digits=1) -> str:
     return f"{_f(d[f'ci{level}'][0], digits)} to {_f(d[f'ci{level}'][1], digits)}" if f"ci{level}" in d else "none"
 
 
+def _p(p: float) -> str:
+    return "<0.001" if 0 < p < 0.0005 else f"{p:.3f}"
+
+
 def report(results: dict, counts: list[dict]) -> str:
     L = [
         "# Results",
@@ -231,8 +237,8 @@ def report(results: dict, counts: list[dict]) -> str:
         for name in PAIRS if q in PRIMARY else ():
             d = r["pairs"][name]["gap"]
             L += [
-                f"Verdict for the {name} pair: **{d['verdict']}** (Holm-adjusted p against zero {d['p_zero_holm']:.3f}, "
-                f"for equivalence within {MARGIN:g} points {d['p_equivalence_holm']:.3f}; 90% interval {_ci(d, 90)}).",
+                f"Verdict for the {name} pair: **{d['verdict']}** (Holm-adjusted p against zero {_p(d['p_zero_holm'])}, "
+                f"for equivalence within {MARGIN:g} points {_p(d['p_equivalence_holm'])}; 90% interval {_ci(d, 90)}).",
                 "",
             ]
         for name in PAIRS:
@@ -262,8 +268,8 @@ def report(results: dict, counts: list[dict]) -> str:
             grid, alone, diff = (_f(o[k]["mean"], digits) for k in ("grid", "alone", "gap"))
             L.append(f"  On the {o['gap']['n']} of those files where both arms are complete: grid {grid}, alone {alone}, alone minus grid {diff} ({_ci(o['gap'], 95, digits)}).")
         L.append("")
-    L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed three times | Failed attempts | No reply |", "|---|---|---|---|---|---|---|"]
-    L += [f"| {c['model']} | {c['arm']} | {c['contexts']} | {c['passed']} | {c['contexts'] - c['passed']} | {c['failed']} | {c['none']} |" for c in counts]
+    L += ["## Answers", "", "| Model | Arm | Contexts | Passed | Failed three times | Failed attempts | No reply | Result lost |", "|---|---|---|---|---|---|---|---|"]
+    L += [f"| {c['model']} | {c['arm']} | {c['contexts']} | {c['passed']} | {c['contexts'] - c['passed']} | {c['failed']} | {c['none']} | {c['lost']} |" for c in counts]
     return "\n".join(L) + "\n"
 
 
@@ -274,7 +280,7 @@ def attempt_counts() -> list[dict]:
         for arm in ("grid", "alone"):
             mine = {c for c, r in design.items() if r["model"] == m and r["arm"] == arm}
             states = Counter(a["state"] for a in tried if a["context"] in mine)
-            out.append({"model": m, "arm": arm, "contexts": len(mine), **{s: states[s] for s in ("passed", "failed", "none")}})
+            out.append({"model": m, "arm": arm, "contexts": len(mine), **{s: states[s] for s in ("passed", "failed", "none", "lost")}})
     return out
 
 
@@ -298,7 +304,8 @@ def run() -> str:
     text = report(out["results"], counts)
     if knew:
         out["results_without_them"] = analyze(load(knew), reference)
-        text += f"\n# The same, without the {len(knew)} answers whose notes say their model knew a count or a result\n\n"
+        which = "1 answer whose note says its model" if len(knew) == 1 else f"{len(knew)} answers whose notes say their model"
+        text += f"\n# The same, without the {which} knew a count or a result\n\n"
         text += report(out["results_without_them"], counts).split("\n## Answers", 1)[0].split("\n", 2)[2] + "\n"
     batches._write(paths.OUTPUTS / "results.json", json.dumps(out, indent=1) + "\n")
     batches._write(paths.OUTPUTS / "results.md", text)

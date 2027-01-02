@@ -290,7 +290,7 @@ def test_results_that_go_missing_or_change_stop_everything(how):
     api = API("sol61")
     send("sol61", api)
     batches.collect("sol61", api=api)
-    raw = paths.PRIVATE / "raw" / "MOCK-sol61-1.jsonl"
+    raw = next((paths.PRIVATE / "raw").iterdir())
     kept, before = raw.read_text(), (paths.OUTPUTS / "answers.csv").read_bytes()
     raw.unlink() if how == "gone" else raw.write_text(kept[: kept.rindex("\n", 0, -1) + 1])
     for act in (lambda: send("sol61", api), lambda: batches.collect("opus55", api=API("opus55"))):
@@ -314,6 +314,7 @@ def test_another_private_folder_cannot_start_a_second_history(monkeypatch, tmp_p
         ([{"send": 1, "contexts": []}], "names a send twice"),
         ([{"send": 1, "batch": "none"}], "a second batch"),
         ([{"send": 1, "batch": "MOCK-opus55-1"}], "a second batch"),
+        ([{"send": 2, "model": "opus55", "at": "MOCK", "contexts": []}, {"send": 2, "batch": "none"}, {"send": 2, "batch": "MOCK"}], "a second batch"),
         ([{"send": 7, "batch": "MOCK"}], "a send it does not hold"),
         ([{"send": 2, "model": "opus55", "at": "MOCK", "contexts": []}, {"send": 2, "batch": "MOCK-opus55-1"}], "names a batch twice"),
         ([{"send": 1, "raw": "MOCK"}, {"send": 1, "raw": "MOCK"}], "results twice"),
@@ -326,6 +327,19 @@ def test_a_record_that_contradicts_itself_stops_everything(extra, match):
         f.writelines(json.dumps(x) + "\n" for x in extra)
     with pytest.raises(SystemExit, match=match):
         send("sol61", API("sol61"))
+
+
+def test_a_line_cut_short_by_a_crash_stops_everything_until_it_is_deleted():
+    api, log = API("sol61"), paths.PRIVATE / "batches.jsonl"
+    send("sol61", api)
+    batches.collect("sol61", api=api)
+    whole = log.read_text()
+    log.write_text(whole[:-20])
+    with pytest.raises(SystemExit, match="line 3 of .* is broken"):
+        batches.collect("sol61", api=api)
+    log.write_text("".join(whole.splitlines(keepends=True)[:2]))  # as OPERATING.md says
+    (paths.OUTPUTS / "batches.csv").write_text((paths.OUTPUTS / "batches.csv").read_text().replace(json.loads(whole.splitlines()[2])["raw"], ""))
+    assert "14 passed" in batches.collect("sol61", api=api)[0] and log.read_text() == whole
 
 
 @pytest.mark.parametrize("limit", [0, -1])
@@ -349,8 +363,8 @@ def test_the_command_line_passes_its_arguments_through(monkeypatch):
     cli.main(["send", "sol62", "--cap", "2.5", "--organization", "MOCK-org", "--limit", "4"])
     cli.main(["send", "opus56", "--cap", "90", "--organization", "MOCK-org"])
     cli.main(["collect", "sol61"])
-    cli.main(["collect", "sol61", "--accept"])
-    assert seen == [("sol62", 2.5, "MOCK-org", 4), ("opus56", 90.0, "MOCK-org", None), ("sol61", False), ("sol61", True)]
+    cli.main(["collect", "sol61", "--accept", "MOCK-batch"])
+    assert seen == [("sol62", 2.5, "MOCK-org", 4), ("opus56", 90.0, "MOCK-org", None), ("sol61", None), ("sol61", "MOCK-batch")]
 
 
 def test_an_empty_organization_never_matches():
@@ -406,6 +420,27 @@ ODD = {
     "a foreign line": (lines(lambda x: x[1:] + [{**x[0], "custom_id": "sol-1_sol61_grid_r1"}]), "do not match the contexts sent"),
     "an id alone": (lines(lambda x: [{"custom_id": x[0]["custom_id"]}] + x[1:]), "1 of its result lines have a form we cannot read"),
     "no line at all": (lines(lambda x: [None] + x[1:]), "1 of its result lines have a form we cannot read"),
+    "broken text": (lines(lambda x: [json.dumps(x[0])[:40]] + x[1:]), "1 of its result lines have a form we cannot read"),
+    "no counts": (lambda got: {**got, "facts": {**got["facts"], "made": None}}, "gives no count"),
+    "counts in words": (lambda got: {**got, "facts": {**got["facts"], "made": "MOCK 0.37"}}, "gives no count"),
+    "nothing": (lambda got: {}, "reading it broke off (KeyError)"),
+}
+
+
+def body(x):
+    return x["result"]["message"] if "result" in x else x["response"]["body"]
+
+
+def spoiled(**other):
+    """Every result line with these fields of its reply changed."""
+    return lines(lambda got: [body(x).update(other) or x for x in got])
+
+
+ODD |= {
+    "no model": (spoiled(model=None), "14 of its result lines have a form we cannot read"),
+    "no stop reason": (spoiled(stop_reason=None, status=None), "14 of its result lines have a form we cannot read"),
+    "a new stop reason": (spoiled(stop_reason="MOCK", status="incomplete", incomplete_details={"reason": "MOCK"}), "14 of its result lines have a form we cannot read"),
+    "a new kind of text": (spoiled(content=[{"type": "MOCK", "text": "{}"}], output=[{"type": "MOCK", "text": "{}"}]), "14 of its result lines have a form we cannot read"),
 }
 
 
@@ -420,39 +455,107 @@ def test_results_that_do_not_add_up_wait_and_cost_nothing_twice(model, name):
     first = "MOCK-" + model + "-1"
     api.change = lambda got: change(got) if len(got["lines"]) == 13 else got
     why = why.replace("14", "13").replace("holds 13", "holds 12" if name == "dropped" else "holds 13")
+    before = len(list((paths.PRIVATE / "raw").iterdir())) if (paths.PRIVATE / "raw").exists() else 0
     said = batches.collect(model, api=api)
     assert first in said[0] and why in said[0] and "1 passed" in said[1]
     assert {a["batch"] for a in batches.attempts()} == {f"MOCK-{model}-2"} and len(batches.waiting()) == 1
     assert send(model, api) == f"{model}: nothing to send"
     batches.collect(model, api=api)
-    kept = [p.name for p in (paths.PRIVATE / "raw").iterdir() if "refused" in p.name]
-    assert len(kept) == 1 and kept[0].startswith(f"{first}.refused-")
+    kept = [p for p in (paths.PRIVATE / "raw").iterdir() if p.name.startswith(f"{first}.")]
+    assert before == 0 and len(kept) == (name != "nothing") and "0.37" not in "".join(said)  # one copy of the same download
     api.change = None
     assert "13 passed" in batches.collect(model, api=api)[0]
     assert "sent 210 of 210" in send(model, api)
 
 
 @pytest.mark.parametrize("name", ["dropped", "a line twice", "an id alone", "a foreign line"])
-def test_accepted_results_hold_what_we_cannot_read_until_a_person_lets_it_go_out(name):
+def test_accepted_results_hold_what_we_cannot_read_until_a_person_gives_it_up(name):
     api = Odd("sol61")
     send("sol61", api)
     api.change = ODD[name][0]
     lost = api.sent["MOCK-sol61-1"][-1]["custom_id"]  # a MOCK batch comes back in reverse
-    assert "13 passed" in batches.collect("sol61", True, api)[0] and contexts_in("held") == {lost}
+    assert "13 passed" in batches.collect("sol61", "MOCK-sol61-1", api)[0] and contexts_in("held") == {lost}
     one = batches.ceiling(batches.contexts()[lost])
     assert batches.spent("sol61") == pytest.approx(one + 13 * (1000 * 1 + 200 * 5) / 1e6)
     assert any(x.startswith("sol61: ") and "1 held" in x for x in batches.status())
     api.change = None
-    assert "sent 210 of 210" in send("sol61", api)  # the held context stays back
-    batches.collect("sol61", api=api)
-    assert send("sol61", api) == "sol61: nothing to send" and [c["context"] for c in batches.unclosed("sol61")] == [lost]
+    assert send("sol61", api) == "sol61: nothing to send"  # the held context stays back, and the other 210 with it
     before = batches.spent("sol61")
     with (paths.PRIVATE / "batches.jsonl").open("a") as f:
         f.write(json.dumps({"send": 1, "resend": [lost], "why": "MOCK"}) + "\n")
     assert "sent 1 of 1" in send("sol61", api)
     assert batches.spent("sol61") == before  # the lost attempt still counts at its ceiling
+    assert contexts_in("lost") == {lost} and contexts_in("none") == contexts_in("held") == set()
     batches.collect("sol61", api=api)
-    assert batches.unclosed("sol61") == [] and contexts_in("held") == set()
+    assert "sent 210 of 210" in send("sol61", api)
+    batches.collect("sol61", api=api)
+    assert batches.unclosed("sol61") == [] and contexts_in("lost") == {lost}
+
+
+def test_accepting_one_batch_leaves_the_others_waiting():
+    api = Odd("sol61")
+    for n in (7, None):
+        send("sol61", api, limit=n)
+    api.change = dropped
+    said = batches.collect("sol61", "MOCK-sol61-1", api)
+    assert "6 passed, 1 held" in said[0] or "1 held" in said[0] and "waits" in said[1]
+    assert "MOCK-sol61-2 waits" in said[1] and [b["batch"] for b in batches.waiting()] == ["MOCK-sol61-2"]
+    for gone in ("MOCK-sol61-1", "MOCK"):
+        with pytest.raises(SystemExit, match="no batch MOCK.* is waiting"):
+            batches.collect("sol61", gone, api)
+
+
+def test_every_different_download_is_kept_and_an_empty_one_can_be_accepted():
+    api = Odd("sol61")
+    send("sol61", api)
+    for n in (1, 2, 2, 14):
+        api.change = lines(lambda x, n=n: x[n:])
+        assert "waits" in batches.collect("sol61", api=api)[0]
+    assert len(list((paths.PRIVATE / "raw").iterdir())) == 3
+    assert "14 held" in batches.collect("sol61", "MOCK-sol61-1", api)[0]
+    assert batches.spent("sol61") == pytest.approx(14 * (31_000 * 1.25 + 64_000 * 5) / 1e6)
+
+
+def test_a_batch_whose_download_breaks_off_waits_and_the_next_one_comes_in():
+    class Breaks(API):
+        bad = ("MOCK-sol61-1",)
+
+        def fetch(self, batch):
+            if batch in self.bad:
+                raise ConnectionError("MOCK SECRET 0.37")
+            return None if batch == "MOCK-sol61-2" and self.bad else super().fetch(batch)
+
+    api = Breaks("sol61")
+    for n in (4, 5, None):
+        send("sol61", api, limit=n)
+    said = batches.collect("sol61", api=api)
+    assert "reading it broke off (ConnectionError)" in said[0] and "still runs" in said[1] and "5 passed" in said[2]
+    assert "0.37" not in "".join(said)
+    api.bad = ()
+    assert len(batches.collect("sol61", api=api)) == 2 and "sent 210 of 210" in send("sol61", api)
+
+
+def test_an_error_line_that_reports_tokens_is_paid_for():
+    api = Odd("sol61")
+
+    def charged(got):
+        got["lines"][0]["response"] = {"status_code": 500, "body": {"error": {"code": "MOCK"}, "usage": {"input_tokens": 1000, "input_tokens_details": {"cache_write_tokens": 0}, "output_tokens": 50_000}}}
+        return finished(got["lines"])
+
+    api.change = charged
+    send("sol61", api, limit=1)
+    assert "1 none" in batches.collect("sol61", api=api)[0]
+    assert batches.spent("sol61") == pytest.approx((1000 * 1 + 50_000 * 5) / 1e6)
+
+
+def test_what_is_spent_and_what_is_out_add_up_under_the_cap():
+    api = API("sol61")
+    one = batches.ceiling(batches.choose("sol61")[0])
+    api.tokens = (31_000, design.MAX_OUTPUT_TOKENS, 0, 0, 31_000)
+    send("sol61", api, limit=6)
+    batches.collect("sol61", api=api)
+    send("sol61", api, limit=6)
+    assert "sent 1 of 2" in send("sol61", api, 13.5 * one)
 
 
 def contexts_in(state):
@@ -477,6 +580,14 @@ def test_a_batch_costs_what_the_provider_counts_when_its_replies_add_up_to_less(
     assert batches.spent("sol61") > 14 * (1000 * 1 + 200 * 5) / 1e6
 
 
+def test_a_batch_total_that_we_cannot_read_costs_the_most_it_could():
+    api = Odd("sol61")
+    api.change = lambda got: {**got, "facts": {**got["facts"], "usage": {"input_tokens": "MOCK", "total_tokens": 5}}}
+    send("sol61", api)
+    assert "14 passed" in batches.collect("sol61", api=api)[0]
+    assert batches.spent("sol61") == pytest.approx(14 * (31_000 * 1.25 + 64_000 * 5) / 1e6)
+
+
 def test_an_edited_reason_or_error_is_never_printed():
     """Every provider's field that could carry text of a model's comes out as one of our own phrases."""
     secret = "MOCK SECRET 0.37"
@@ -493,8 +604,8 @@ def test_an_edited_reason_or_error_is_never_printed():
 
         api.change = spoil
         send(model, api)
-        said = batches.collect(model, api=api) + batches.status()
-        assert any("14 x the reply stopped early (another reason)" in x for x in said)
+        said = batches.collect(model, api=api) + batches.collect(model, f"MOCK-{model}-1", api) + batches.status()
+        assert "waits" in said[0] and "14 held" in said[1]
         assert secret not in "".join(said) + (paths.OUTPUTS / "attempts.csv").read_text()
 
 
@@ -563,10 +674,11 @@ def test_a_changed_prompt_stops_the_send():
 def test_a_broken_send_stops_every_later_one():
     class Broken(API):
         def send(self, lines):
-            raise ConnectionError("MOCK")
+            raise ConnectionError("MOCK SECRET")
 
-    with pytest.raises(ConnectionError):
+    with pytest.raises(SystemExit, match="broke off .ConnectionError") as e:
         send("opus55", Broken("opus55"))
+    assert "SECRET" not in str(e.value)
     for model in design.MODELS:
         with pytest.raises(SystemExit, match="broke off"):
             send(model, API(model))

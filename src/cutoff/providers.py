@@ -9,9 +9,10 @@ came. `read_*` turn one line into a plain record:
     {"context", "state", "text", "problem", "served", "input", "output", "reasoning", "cached", "written"}
 
 where `state` is "answer" when the model finished a reply, "cut" when it stopped early (the output limit or a
-refusal), and "none" when the provider says that it made no reply. A line that says none of these raises an
-error, and nobody guesses what it means. The last five count tokens, `cached` and `written` being parts of
-`input`. All five are None when the provider gives no usable count. No message here repeats a provider's words.
+refusal), and "none" when the provider says that it made no reply. A line that says none of these, says two of
+them at once, or holds a part we do not know raises an error, and nobody guesses what it means. The last five
+count tokens, `cached` and `written` being parts of `input`. All five are None when the provider gives no usable
+count. No message here repeats a provider's words.
 """
 
 from __future__ import annotations
@@ -19,12 +20,19 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 
 from .design import MAX_OUTPUT_TOKENS, MODELS
 
 TOKENS = ("input", "output", "reasoning", "cached", "written")
 UNREADABLE = (AttributeError, KeyError, TypeError, ValueError)  # what a line of an unknown form raises
-STOPPED = {"max_tokens": "the output limit", "max_output_tokens": "the output limit", "refusal": "a refusal", "content_filter": "a refusal"}
+STOPPED = {
+    "max_tokens": "the output limit",
+    "max_output_tokens": "the output limit",
+    "model_context_window_exceeded": "the context limit",
+    "refusal": "a refusal",
+    "content_filter": "a refusal",
+}
 
 
 def cost(model: str, input: float, output: float, cached: float = 0, written: float = 0) -> float:
@@ -56,12 +64,24 @@ def request(model: str, context: str, prompt: str) -> dict:
 
 
 def record(context, state, text="", problem="", served="", tokens=(0, 0, 0, 0, 0)) -> dict:
+    if not all(isinstance(x, str) for x in (context, text, served)):
+        raise TypeError("a name or a text is missing")
     said = {"context": context, "state": state, "text": text, "problem": problem, "served": served}
     return said | dict(zip(TOKENS, tokens))
 
 
 def stopped(reason) -> str:
-    return f"the reply stopped early ({STOPPED.get(reason, 'another reason')})"
+    return f"the reply stopped early ({STOPPED[reason]})"
+
+
+def known(items: list[dict], *kinds: str) -> list[dict]:
+    if any(x["type"] not in kinds for x in items):
+        raise ValueError("a part of an unknown kind")
+    return items
+
+
+def part(usage: dict, name: str) -> dict:
+    return usage[name] if isinstance(usage.get(name), dict) else {}
 
 
 def counted(*tokens) -> tuple:
@@ -73,17 +93,17 @@ def counted(*tokens) -> tuple:
 def anthropic_tokens(usage: dict | None) -> tuple:
     u = usage or {}
     fresh, cached, written = u.get("input_tokens"), u.get("cache_read_input_tokens") or 0, u.get("cache_creation_input_tokens") or 0
-    if fresh is None:
+    if not all(type(n) is int for n in (fresh, cached, written)):
         return (None,) * 5
-    thinking = (u.get("output_tokens_details") or {}).get("thinking_tokens") or 0
+    thinking = part(u, "output_tokens_details").get("thinking_tokens") or 0
     return counted(fresh + cached + written, u.get("output_tokens"), thinking, cached, written)
 
 
 def openai_tokens(usage: dict | None) -> tuple:
     u = usage or {}
-    read, made = u.get("input_tokens_details") or {}, u.get("output_tokens_details") or {}
+    read, made = part(u, "input_tokens_details"), part(u, "output_tokens_details")
     total, cached, written = u.get("input_tokens"), read.get("cached_tokens") or 0, read.get("cache_write_tokens")
-    if total is None:
+    if not all(type(n) is int for n in (total, cached)):
         return (None,) * 5
     if written is None:  # not told, so at the dearest rate
         written = total - cached
@@ -98,7 +118,8 @@ def read_anthropic(line: dict) -> dict:
         raise ValueError("an unknown kind of result")
     msg = line["result"]["message"]
     tokens = anthropic_tokens(msg.get("usage"))
-    text = "".join(b["text"] for b in msg["content"] if b["type"] == "text")
+    parts = known(msg["content"], "text", "thinking", "redacted_thinking")
+    text = "".join(b["text"] for b in parts if b["type"] == "text")
     if msg["stop_reason"] != "end_turn":
         return record(cid, "cut", text, stopped(msg["stop_reason"]), msg["model"], tokens)
     return record(cid, "answer", text, "", msg["model"], tokens)
@@ -113,13 +134,15 @@ def read_openai(line: dict) -> dict:
     body, status = response.get("body") or {}, response["status_code"]
     tokens = openai_tokens(body.get("usage"))
     if type(status) is int and status >= 400:
+        if body.get("status") or body.get("output"):
+            raise ValueError("an error and a reply at once")
         return record(cid, "none", problem="the provider made no reply (an error)", tokens=tokens if body.get("usage") else (0,) * 5)
     if status == 200 and body["status"] in ("failed", "cancelled"):  # it ran for a while, and may be billed
         return record(cid, "none", problem="the provider made no reply (it broke off)", tokens=tokens)
     if status != 200 or body["status"] not in ("completed", "incomplete"):
         raise ValueError("an unknown kind of response")
-    messages = [m for m in body["output"] if m["type"] == "message" and m.get("phase") != "commentary"]
-    parts = [p for m in messages for p in m["content"]]
+    messages = [m for m in known(body["output"], "message", "reasoning") if m["type"] == "message" and m.get("phase") != "commentary"]
+    parts = [p for m in messages for p in known(m["content"], "output_text", "refusal")]
     text = "".join(p["text"] for p in parts if p["type"] == "output_text")
     if body["status"] == "incomplete":
         return record(cid, "cut", text, stopped((body.get("incomplete_details") or {}).get("reason")), body["model"], tokens)
@@ -149,7 +172,7 @@ class Anthropic:
         if b.processing_status != "ended":
             return None
         lines = [r.model_dump(mode="json") for r in self.client.messages.batches.results(batch)]
-        replies, n = sum(x["result"]["type"] == "succeeded" for x in lines), b.request_counts
+        replies, n = sum((x.get("result") or {}).get("type") == "succeeded" for x in lines), b.request_counts
         facts = {"ran": True, "made": n.succeeded, "replies": replies, "failed": n.errored + n.expired + n.canceled, "errors": len(lines) - replies, "usage": None}
         return {"facts": facts, "lines": lines}
 
@@ -176,16 +199,26 @@ class OpenAI:
         b = self.client.batches.retrieve(batch)
         if b.status not in ("completed", "expired", "failed", "cancelled"):
             return None
-        for e in (b.errors.data or []) if b.errors else []:
-            print(f"{batch}: {e.code}")  # why OpenAI refused the whole batch, before any model ran
-        # Split on the newline alone: a reply's text can hold other characters that `splitlines` breaks at.
-        replies, errors = (
-            [json.loads(x) for x in self.client.files.content(fid).text.split("\n") if x.strip()] if fid else []
-            for fid in (b.output_file_id, b.error_file_id)
-        )
-        n = b.request_counts
-        facts = {"ran": b.status != "failed", "made": n.completed, "replies": len(replies), "failed": n.failed, "errors": len(errors)}
+        for e in (b.errors.data or []) if b.errors else []:  # why OpenAI refused the whole batch, before any model ran
+            print(f"{batch}: {e.code if re.fullmatch(r'[A-Za-z_]+', str(e.code)) else 'an error of an unknown form'}")
+        replies, errors = self._lines(b.output_file_id, True), self._lines(b.error_file_id, False)
+        made, failed = (getattr(b.request_counts, k, None) for k in ("completed", "failed"))
+        facts = {"ran": b.status != "failed", "made": made, "replies": len(replies), "failed": failed, "errors": len(errors)}
         return {"facts": facts | {"usage": b.usage.model_dump(mode="json") if b.usage else None}, "lines": replies + errors}
+
+    def _lines(self, file: str | None, replies: bool) -> list:
+        """A result file's lines. One that is no JSON object, or that sits among the replies and holds none, stays
+        the text it was, which nobody can read as "no reply"."""
+        out = []
+        # Split on the newline alone: a reply's text can hold other characters that `splitlines` breaks at.
+        for text in self.client.files.content(file).text.split("\n") if file else []:
+            try:
+                line = json.loads(text)
+            except ValueError:
+                line = None
+            if text.strip():
+                out.append(line if isinstance(line, dict) and (line.get("response") or not replies) else text)
+        return out
 
 
 READ = {"anthropic": read_anthropic, "openai": read_openai}
