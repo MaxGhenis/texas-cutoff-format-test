@@ -1,10 +1,15 @@
 # What the test found
 
-Averaged over each pair of models, showing one vote share at a time left the ERCOT jump nearly unchanged and shrank the special-session jump by about a third. The averages hide differences between models. Both Claude models' special-session jumps fell by more than half, while both Sol models' fell by about 2 points, a change that could be chance. On ERCOT, GPT-6.2 Sol's jump fell by 4.3 points and Claude Opus 5.6's did not fall. With one share in view, all four models' average jumps stayed above zero on both questions.
+Averaged over each pair of models, showing one vote share at a time left the ERCOT jump nearly unchanged and shrank the jump for a special session on data centers by about a third. The averages hide differences between models. Both Claude models' special-session jumps fell by more than half, while both Sol models' fell by about 2 points, a change that could be chance. On ERCOT, GPT-6.2 Sol's jump fell by 4.3 points and Claude Opus 5.6's did not fall. With one share in view, all four models' average jumps stayed above zero on both questions.
+
+The two questions, which the tables call "ERCOT" and "special session":
+
+- **ERCOT:** the chance that, between 4 November 2026 and 30 June 2027, ERCOT, Texas's main grid operator, resumes approving new data center Large Loads to energize. Approvals given only in emergencies do not count.
+- **Special session:** the chance that, between 4 November 2026 and 31 December 2027, the governor issues a proclamation that calls a special session, or adds to one, and names data centers or large electric loads. A session on other subjects does not count.
 
 A jump is how far a model's forecasts move as Gina Hinojosa's share of the two-party vote for governor crosses 50%. For each model and evidence file, we fit one line to the forecasts at the three shares below 50% and one to the three above, and take the gap between the lines at 50%. On these two questions a positive jump points the way the original research runs went: as she crosses 50%, the chance that ERCOT resumes approvals falls and the chance of a special session rises.
 
-Models made these forecasts under stated scenarios, in closed prompts that asked three questions and supplied the evidence. Nothing here is an observation of what happened in Texas. [`README.md`](README.md) is the registered design, and [`outputs/results.md`](outputs/results.md) is the full registered report.
+Models made these forecasts under stated scenarios, in closed prompts that asked three questions and supplied the evidence. The two kinds of prompt differ in more than the number of shares: in wording, in asking for one explanation or six, and in how much a model may write for each share. The results compare the two complete ways of asking. Nothing here is an observation of what happened in Texas. [`README.md`](README.md) is the registered design, and [`outputs/results.md`](outputs/results.md) is the full registered report.
 
 ## The registered verdicts
 
@@ -41,7 +46,7 @@ The two models in a pair often responded differently:
 
 ## What it says about the original forecasts
 
-For each research model and question, the jumps from the closed six-share prompts averaged within 5 points of the research runs' own jumps on the same files. That passes the registered check. It supports carrying the results over to the original runs, and does not establish that they carry over. The check looks at averages: 7 of the 24 differences on single files were larger than 5 points, the largest 12.1.
+For each research model and question, the jumps from the closed six-share prompts averaged within 5 points of the research runs' own jumps on the same files. That passes the registered check. It supports carrying the results over to the original runs, and does not establish that they carry over. The check looks at averages: 7 of the 24 differences on single files were larger than 5 points in either direction, the largest 12.1.
 
 These are the average jumps on the files of each model's own six research runs:
 
@@ -52,7 +57,7 @@ These are the average jumps on the files of each model's own six research runs:
 | Special session | Claude Opus 5.5 | 14.1 | 12.2 | 4.4 |
 | Special session | GPT-6.1 Sol | 18.2 | 18.3 | 18.3 |
 
-On these files, Claude Opus 5.5's special-session jump was 7.7 points smaller with one share in view (interval 5.0 to 10.4), and GPT-6.1 Sol's was the same on average (−3.6 to +3.6). No research run was asked about one share, so we do not know how much its own jump would have changed.
+On these files, Claude Opus 5.5's special-session jump was 7.7 points smaller with one share in view (interval 5.0 to 10.4), and GPT-6.1 Sol's was about the same on average (−3.6 to +3.6). No research run was asked about one share, so we do not know how much its own jump would have changed.
 
 ## The placebo
 
@@ -60,7 +65,7 @@ The governor's result cannot cause the Senate result on the same ballot, so fore
 
 ## Not registered: the average forecast at each share
 
-We made this table after we knew the results. It gives the average probability of a special session, in percent, over the 16 files.
+We made this table after we knew the results. It gives the average probability of a special session on data centers, as defined above, in percent, over the 16 files.
 
 | Model | Arm | 44% | 47% | 49.5% | 50.5% | 53% | 56% |
 |---|---|---|---|---|---|---|---|
