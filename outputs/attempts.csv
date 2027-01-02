@@ -532,3 +532,4 @@ sol-6_opus56_alone_530_r1,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-
 sol-6_opus56_alone_530_r2,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-opus-5-6,53305,2004,628,0,0
 sol-6_opus56_alone_560_r1,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-opus-5-6,53305,1946,538,0,0
 sol-6_opus56_alone_560_r2,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-opus-5-6,53305,1986,533,0,0
+opus-1_sol62_grid_r1,batch_6b38727b7ca88190907b8d836588ca5a,passed,,none,gpt-6.2-sol,15540,10327,8880,0,15537
