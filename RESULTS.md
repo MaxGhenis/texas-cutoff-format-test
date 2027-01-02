@@ -1,10 +1,14 @@
 # What the test found
 
-Asking about one vote share at a time leaves the ERCOT jump nearly unchanged and shrinks the special-session jump by about a third. Every model still jumps at 50% on both questions when it sees one share alone. These are forecasts that models made under stated scenarios, and the jumps are computed from them. Nothing here is an observation of what happened in Texas.
+Averaged over each pair of models, showing one vote share at a time left the ERCOT jump nearly unchanged and shrank the special-session jump by about a third. The averages hide differences between models. Both Claude models' special-session jumps fell by more than half, while both Sol models' fell by about 2 points, a change that could be chance. On ERCOT, GPT-6.2 Sol's jump fell by 4.3 points and Claude Opus 5.6's did not fall. With one share in view, all four models' average jumps stayed above zero on both questions.
 
-[`README.md`](README.md) is the registered design, and [`outputs/results.md`](outputs/results.md) is the full registered report. All jumps are in points, signed so that a positive one points the way the original research runs went.
+A jump is how far a model's forecasts move as Gina Hinojosa's share of the two-party vote for governor crosses 50%. For each model and evidence file, we fit one line to the forecasts at the three shares below 50% and one to the three above, and take the gap between the lines at 50%. On these two questions a positive jump points the way the original research runs went: as she crosses 50%, the chance that ERCOT resumes approvals falls and the chance of a special session rises.
+
+Models made these forecasts under stated scenarios, in closed prompts that asked three questions and supplied the evidence. Nothing here is an observation of what happened in Texas. [`README.md`](README.md) is the registered design, and [`outputs/results.md`](outputs/results.md) is the full registered report.
 
 ## The registered verdicts
+
+Jumps and differences are in points.
 
 | Question | Pair | Jump, six shares at once | Jump, one share alone | Difference (95% interval) | Verdict |
 |---|---|---|---|---|---|
@@ -13,7 +17,7 @@ Asking about one vote share at a time leaves the ERCOT jump nearly unchanged and
 | Special session | Research | 16.1 | 11.3 | −4.8 (−6.4 to −3.2) | Different |
 | Special session | Current | 12.1 | 8.1 | −4.0 (−5.2 to −2.8) | Different |
 
-The research pair is Claude Opus 5.5 and GPT-6.1 Sol, which made the original forecasts. The current pair is Claude Opus 5.6 and GPT-6.2 Sol. "Equivalent" means within 5 points, the margin set before any answer came in.
+The research pair is Claude Opus 5.5 and GPT-6.1 Sol, which made the original forecasts. The current pair is Claude Opus 5.6 and GPT-6.2 Sol. "Equivalent" means that the difference passed a test that it lies within 5 points of zero, a margin set before any answer came in. All four differences are smaller than 5 points, but only the two on ERCOT passed that test.
 
 ## Each model
 
@@ -30,13 +34,16 @@ The design gives no verdict for one model, and no interval here is adjusted for 
 | Special session | Claude Opus 5.6 | 10.8 | 4.4 | −6.4 (−7.7 to −5.1) |
 | Special session | GPT-6.2 Sol | 13.3 | 11.8 | −1.6 (−3.7 to +0.6) |
 
-On the special session, the change sits mostly in the two Claude models, whose jumps fall by more than half. The pairs' verdicts average over that.
+The two models in a pair often responded differently:
 
-## What it means for the original forecasts
+- **Special session.** The change was 5.6 points less negative in GPT-6.1 Sol than in Claude Opus 5.5 (interval 1.7 to 9.4), and 4.8 points less negative in GPT-6.2 Sol than in Claude Opus 5.6 (2.3 to 7.4).
+- **ERCOT, current pair.** The change was 5.1 points more negative in GPT-6.2 Sol than in Claude Opus 5.6 (2.4 to 7.9). The pair's small average combines the two.
 
-The closed six-share prompts came within the 5-point margin of the research runs' own jumps on both questions, for both research models, so the registered check lets the verdicts speak for those runs. That supports them without proving it: the research runs searched the web and answered 13 questions, and none was asked about one share.
+## What it says about the original forecasts
 
-On the files of each model's own six research runs:
+For each research model and question, the jumps from the closed six-share prompts averaged within 5 points of the research runs' own jumps on the same files. That passes the registered check. It supports carrying the results over to the original runs, and does not establish that they carry over. The check looks at averages: 7 of the 24 differences on single files were larger than 5 points, the largest 12.1.
+
+These are the average jumps on the files of each model's own six research runs:
 
 | Question | Model | Research runs | Six at once | One alone |
 |---|---|---|---|---|
@@ -45,15 +52,15 @@ On the files of each model's own six research runs:
 | Special session | Claude Opus 5.5 | 14.1 | 12.2 | 4.4 |
 | Special session | GPT-6.1 Sol | 18.2 | 18.3 | 18.3 |
 
-So the format does not explain the ERCOT jump. It explains much of Claude Opus 5.5's special-session jump, and we see no sign that it explains GPT-6.1 Sol's.
+On these files, Claude Opus 5.5's special-session jump was 7.7 points smaller with one share in view (interval 5.0 to 10.4), and GPT-6.1 Sol's was the same on average (−3.6 to +3.6). No research run was asked about one share, so we do not know how much its own jump would have changed.
 
 ## The placebo
 
-Talarico's share of the Senate vote should not jump at 50%. Over the 16 files, no pair or model jumps by as much as 0.1 points in either arm. The current pair's jump is 0.1 points larger alone than in the grid (interval 0.03 to 0.17), which is small beside the changes above.
+The governor's result cannot cause the Senate result on the same ballot, so forecasts of Talarico's share that run smoothly and nearly straight across 50% should give a small jump. Over the 16 files, no pair or model jumps by as much as 0.1 points in either arm. The current pair's jump is 0.1 points higher alone than in the grid (interval 0.03 to 0.17), which is small beside the changes above.
 
 ## Not registered: the average forecast at each share
 
-This table was made after the results were known. It gives the average probability of a special session, in percent, over the 16 files.
+We made this table after we knew the results. It gives the average probability of a special session, in percent, over the 16 files.
 
 | Model | Arm | 44% | 47% | 49.5% | 50.5% | 53% | 56% |
 |---|---|---|---|---|---|---|---|
@@ -62,12 +69,12 @@ This table was made after the results were known. It gives the average probabili
 | Claude Opus 5.6 | six at once | 9.0 | 10.0 | 11.2 | 22.1 | 22.9 | 23.3 |
 | Claude Opus 5.6 | one alone | 10.2 | 10.6 | 10.7 | 15.4 | 15.4 | 16.2 |
 
-With one share in view, both Claude models give lower chances under a Hinojosa win. Opus 5.5 also gives higher ones under an Abbott win.
+At the same vote share, both Claude models gave lower chances under a Hinojosa win when they saw that share alone than when they saw all six. Opus 5.5 also gave higher chances under an Abbott win.
 
 ## How the run went
 
 - All 896 contexts closed with a passed answer. One GPT-6.2 Sol answer left out a number, failed, and passed when asked again. No file is missing from any comparison.
-- No model's notes said that it knew a vote count or a result, so there is no second analysis without such answers.
+- No passed answer's notes said that its model knew a vote count or a result, so there is no second analysis without such answers.
 - We made no change to the registered design, so there is no `prereg/deviations.md`.
 
 ## Source
@@ -75,7 +82,7 @@ With one share in view, both Claude models give lower chances under a Hinojosa w
 | | |
 |---|---|
 | Models | `claude-opus-5-5`, `claude-opus-5-6` (effort medium); `gpt-6.1-sol`, `gpt-6.2-sol` (effort max), each over its provider's batch API |
-| Prompts sent and answers collected | 2 January 2027, 03:12 to 05:14 UTC |
+| Prompts sent and answers collected | 2 January 2027, 03:12 to 05:14 UTC, by our log |
 | Design | commit `7e5e79c`; `prereg/SHA256SUMS`, SHA-256 `cd0875ed…4e50`, stamped before the first prompt and attested in Bitcoin blocks 982704, 982716 and 982719 |
 | Data | `outputs/answers.csv`, `outputs/attempts.csv`, `outputs/record.jsonl` |
 | Analysis | `cutoff analyze`, run 2 January 2027 |
