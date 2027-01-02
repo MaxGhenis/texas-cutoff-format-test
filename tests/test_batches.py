@@ -392,6 +392,38 @@ def test_a_record_lost_during_a_send_stops_it_and_its_copy_brings_it_back(when):
     assert len(sent) == len(set(sent)) == 224
 
 
+@pytest.mark.parametrize("act, nth, out", [("send", 1, 1), ("send", 2, 1), ("send", 3, 2), ("collect", 1, 1), ("collect", 2, 1)])
+def test_a_record_lost_while_the_tables_are_written_keeps_its_copy(monkeypatch, act, nth, out):
+    """`send` writes the tables as it starts, before the batch goes out and after it has, and `collect` as it starts and
+    after each batch. The record goes in the middle of one of these."""
+    api, log, made, row = API("sol61"), paths.PRIVATE / "batches.jsonl", [], batches._row
+    send("sol61", api)
+    if act == "send":
+        batches.collect("sol61", api=api)
+    act = {"send": lambda: send("sol61", api), "collect": lambda: batches.collect("sol61", api=api)}[act]
+
+    def lose(b):  # the first row of the tables' nth writing, after the record is read and before its copy is written
+        made.extend([1] if b["send"] == 1 else [])
+        if len(made) == nth and log.exists() and not held:
+            held.append(log.read_text())
+            log.unlink()
+        return row(b)
+
+    held = []
+    monkeypatch.setattr(batches, "_row", lose)
+    try:
+        act()
+    except SystemExit as e:
+        assert "not the study's own store" in str(e)
+    monkeypatch.setattr(batches, "_row", row)
+    for again in (lambda: send("sol61", api), lambda: batches.collect("sol61", api=api)):
+        with pytest.raises(SystemExit, match="not the study's own store"):
+            again()
+    assert len(api.sent) == out and (paths.OUTPUTS / "record.jsonl").read_text() == held[0]
+    sent = {x["custom_id"] for lines in api.sent.values() for x in lines}
+    assert sent <= {c for b in batches.ledger(held[0]) for c in b["contexts"]}  # nothing went out that the copy lacks
+
+
 def test_a_person_can_take_an_earlier_download():
     api = Odd("sol61")
     send("sol61", api)

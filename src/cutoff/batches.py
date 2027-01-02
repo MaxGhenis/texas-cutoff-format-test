@@ -121,11 +121,11 @@ def _text(path) -> str:
     return path.read_text() if path.exists() else ""
 
 
-def ledger() -> list[dict]:
-    """Every send: {"send", "model", "at", "contexts", "batch", "raw", "resend"}. "batch" is None after a broken
-    send, and "raw" until we take the results."""
+def ledger(text: str | None = None) -> list[dict]:
+    """Every send in the record, or in this text of it: {"send", "model", "at", "contexts", "batch", "raw", "resend"}.
+    "batch" is None after a broken send, and "raw" until we take the results."""
     out: dict[int, dict] = {}
-    for i, line in enumerate(_text(_ledger()).splitlines(), 1):
+    for i, line in enumerate((_text(_ledger()) if text is None else text).splitlines(), 1):
         try:
             d = json.loads(line)
         except ValueError:
@@ -165,8 +165,7 @@ def waiting() -> list[dict]:
 
 
 def _log(record: dict) -> None:
-    _own_store()  # the record may have gone since this command began
-    text = _text(_ledger())
+    text = _own_store()  # the record may have gone since this command began
     with _ledger().open("a") as f:
         f.write(("\n" if text and not text.endswith("\n") else "") + json.dumps(record) + "\n")
         f.flush()
@@ -179,14 +178,17 @@ def _row(b: dict) -> dict:
     return {"send": str(b["send"]), "model": b["model"], "at": b["at"], "contexts": str(len(b["contexts"])), "intent": intent, "batch": b["batch"] or "", "raw": b["raw"] or ""}
 
 
-def _own_store() -> None:
-    """Stop unless the record still starts with its copy in outputs/, and every download it names is here unchanged."""
-    if not _text(_ledger()).startswith(_text(paths.OUTPUTS / "record.jsonl")):
+def _own_store() -> str:
+    """The record's text, or stop unless it still starts with its copy in outputs/ and every download it names is here
+    unchanged."""
+    text = _text(_ledger())
+    if not text.startswith(_text(paths.OUTPUTS / "record.jsonl")):
         raise SystemExit(f"{_ledger()} does not hold all of outputs/record.jsonl: this is not the study's own store, or not all of it")
-    for b in sent():
+    for b in ledger(text):
         path = _raw(b["batch"], b["raw"]) if b["raw"] else None
         if path and not (path.exists() and sha(path.read_text()) == b["raw"]):
             raise SystemExit(f"{path} is missing or has changed: put back the file whose SHA-256 is {b['raw']}")
+    return text
 
 
 @contextmanager
@@ -201,7 +203,6 @@ def alone():
                 fcntl.flock(held[-1], fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise SystemExit("another send or collect is running") from None
-        _own_store()
         rebuild()
         yield
     finally:
@@ -306,6 +307,7 @@ def send(model: str, cap: float, organization: str, limit: int | None = None, ap
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         _log({"send": n, "model": model, "at": now, "contexts": [c["context"] for c in chosen]})
         rebuild()
+        _own_store()  # the record and its copy both hold this send before it goes out
         try:
             batch = api.send(lines)
         except Exception as e:
@@ -404,9 +406,10 @@ def _taken(b: dict) -> tuple[dict, list]:
 
 
 def rebuild() -> None:
-    """Write the output tables from the private files, each batch in the order it was sent."""
-    listed, tried, values = [], [], []
-    for b in ledger():
+    """Write the record's copy and the output tables from one reading of the record, each batch in the order it was
+    sent."""
+    text, listed, tried, values = _own_store(), [], [], []
+    for b in ledger(text):
         row = _row(b) | {"dollars": ""}
         if b["raw"]:
             facts, lines = _taken(b)
@@ -415,7 +418,7 @@ def rebuild() -> None:
             tried += [{**a, "batch": b["batch"]} for a, _ in got]
             values += [r for _, rows in got for r in rows]
         listed.append(row)
-    _write(paths.OUTPUTS / "record.jsonl", _text(_ledger()))
+    _write(paths.OUTPUTS / "record.jsonl", text)
     _write(paths.OUTPUTS / "batches.csv", _csv(BATCHES, listed))
     _write(paths.OUTPUTS / "answers.csv", _csv(ANSWERS, values))
     _write(paths.OUTPUTS / "attempts.csv", _csv(ATTEMPTS, tried))
