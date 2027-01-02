@@ -656,3 +656,14 @@ opus-1_sol62_alone_560_r2,batch_6b38786d221c8190916b42bc9c8543e4,passed,,none,gp
 opus-2_sol62_grid_r1,batch_6b38786d221c8190916b42bc9c8543e4,passed,,none,gpt-6.2-sol,15461,10782,9368,0,15458
 opus-2_sol62_grid_r2,batch_6b38786d221c8190916b42bc9c8543e4,passed,,none,gpt-6.2-sol,15461,11416,9944,15458,0
 opus-2_sol62_alone_440_r1,batch_6b38786d221c8190916b42bc9c8543e4,passed,,none,gpt-6.2-sol,14914,8564,7734,0,14911
+opus-2_sol62_alone_440_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14914,5589,4714,14911,0
+opus-2_sol62_alone_470_r1,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14914,6264,5474,0,14911
+opus-2_sol62_alone_470_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14914,5611,4781,14911,0
+opus-2_sol62_alone_495_r1,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14916,6102,5240,0,14913
+opus-2_sol62_alone_495_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14916,6219,5336,14913,0
+opus-2_sol62_alone_505_r1,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14919,5619,4774,0,14916
+opus-2_sol62_alone_505_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14919,7140,6387,14916,0
+opus-2_sol62_alone_530_r1,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14917,7828,6954,0,14914
+opus-2_sol62_alone_530_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14917,6717,5897,14914,0
+opus-2_sol62_alone_560_r1,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14917,7191,6345,0,14914
+opus-2_sol62_alone_560_r2,batch_6b387992953c8190a9696c38efeaf52f,passed,,none,gpt-6.2-sol,14917,8867,8036,14914,0
