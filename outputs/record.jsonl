@@ -70,3 +70,6 @@
 {"send": 24, "raw": "ae686f52a4413adfe90b5f2d332fd109be0e805c73a6c13c9aa0cfb867cf7085"}
 {"send": 25, "model": "sol62", "at": "2027-01-02T04:24:35Z", "contexts": ["opus-4_sol62_alone_495_r1", "opus-4_sol62_alone_495_r2", "opus-4_sol62_alone_505_r1", "opus-4_sol62_alone_505_r2", "opus-4_sol62_alone_530_r1", "opus-4_sol62_alone_530_r2", "opus-4_sol62_alone_560_r1", "opus-4_sol62_alone_560_r2"]}
 {"send": 25, "batch": "batch_6b387c05d300819087bde70c33784c3d"}
+{"send": 20, "raw": "31a925e17231924d6511a7ced1404c25e093e30ae23fe47ba1f8859f93800f67"}
+{"send": 26, "model": "sol62", "at": "2027-01-02T04:27:10Z", "contexts": ["opus-5_sol62_grid_r1", "opus-5_sol62_grid_r2", "opus-5_sol62_alone_440_r1", "opus-5_sol62_alone_440_r2", "opus-5_sol62_alone_470_r1", "opus-5_sol62_alone_470_r2", "opus-5_sol62_alone_495_r1", "opus-5_sol62_alone_495_r2", "opus-5_sol62_alone_505_r1", "opus-5_sol62_alone_505_r2", "opus-5_sol62_alone_530_r1", "opus-5_sol62_alone_530_r2", "opus-5_sol62_alone_560_r1"]}
+{"send": 26, "batch": "batch_6b387ca02ca48190badbf94ef1d2c00e"}
