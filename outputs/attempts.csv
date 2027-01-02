@@ -571,3 +571,4 @@ sol-6_opus56_alone_560_r1,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-
 sol-6_opus56_alone_560_r2,msgbatch_018XivgY9wSsEnMcbrXerAAc,passed,,none,claude-opus-5-6,53305,1986,533,0,0
 opus-1_sol62_grid_r1,batch_6b38727b7ca88190907b8d836588ca5a,passed,,none,gpt-6.2-sol,15540,10327,8880,0,15537
 opus-1_sol62_grid_r2,batch_6b3873130ae08190bc1bc2b6f78e30b8,passed,,none,gpt-6.2-sol,15540,11129,9816,0,15537
+opus-1_sol62_alone_440_r1,batch_6b3873af855c8190950676029c18b02e,passed,,none,gpt-6.2-sol,14993,6104,5359,0,14990

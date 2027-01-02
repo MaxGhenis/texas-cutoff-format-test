@@ -2975,3 +2975,6 @@ opus-1_sol62_grid_r2,special_session_data_centers,dem_49.5,23.0,0.23
 opus-1_sol62_grid_r2,special_session_data_centers,dem_50.5,45.0,0.45
 opus-1_sol62_grid_r2,special_session_data_centers,dem_53.0,48.0,0.48
 opus-1_sol62_grid_r2,special_session_data_centers,dem_56.0,50.0,0.5
+opus-1_sol62_alone_440_r1,senate_dem_share,dem_44.0,47.1375,"[44.0, 45.9, 47.1, 48.4, 50.3]"
+opus-1_sol62_alone_440_r1,ercot_pause_lifted,dem_44.0,82.0,0.82
+opus-1_sol62_alone_440_r1,special_session_data_centers,dem_44.0,24.0,0.24
