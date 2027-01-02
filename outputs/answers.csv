@@ -1784,3 +1784,378 @@ opus-6_opus56_alone_495_r2,special_session_data_centers,dem_49.5,9.0,0.09
 opus-6_opus56_alone_505_r1,senate_dem_share,dem_50.5,51.753125000000004,"[50.1, 51.1, 51.7, 52.4, 53.5]"
 opus-6_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,64.0,0.64
 opus-6_opus56_alone_505_r1,special_session_data_centers,dem_50.5,17.0,0.17
+opus-6_opus56_alone_505_r2,senate_dem_share,dem_50.5,51.931250000000006,"[50.2, 51.2, 51.9, 52.6, 53.8]"
+opus-6_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,66.0,0.66
+opus-6_opus56_alone_505_r2,special_session_data_centers,dem_50.5,14.000000000000002,0.14
+opus-6_opus56_alone_530_r1,senate_dem_share,dem_53.0,54.215624999999996,"[52.3, 53.5, 54.2, 54.9, 56.2]"
+opus-6_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,52.0,0.52
+opus-6_opus56_alone_530_r1,special_session_data_centers,dem_53.0,15.0,0.15
+opus-6_opus56_alone_530_r2,senate_dem_share,dem_53.0,54.03125000000001,"[52.2, 53.3, 54.0, 54.7, 56.0]"
+opus-6_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,61.0,0.61
+opus-6_opus56_alone_530_r2,special_session_data_centers,dem_53.0,13.0,0.13
+opus-6_opus56_alone_560_r1,senate_dem_share,dem_56.0,56.7,"[54.5, 55.9, 56.7, 57.5, 58.9]"
+opus-6_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,57.99999999999999,0.58
+opus-6_opus56_alone_560_r1,special_session_data_centers,dem_56.0,16.0,0.16
+opus-6_opus56_alone_560_r2,senate_dem_share,dem_56.0,56.331250000000004,"[53.6, 55.4, 56.4, 57.3, 58.9]"
+opus-6_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,56.99999999999999,0.57
+opus-6_opus56_alone_560_r2,special_session_data_centers,dem_56.0,13.0,0.13
+opus-7_opus56_grid_r1,senate_dem_share,dem_44.0,45.86875,"[44.0, 45.1, 45.8, 46.6, 47.9]"
+opus-7_opus56_grid_r1,senate_dem_share,dem_47.0,48.731249999999996,"[47.0, 48.0, 48.7, 49.4, 50.6]"
+opus-7_opus56_grid_r1,senate_dem_share,dem_49.5,51.053125,"[49.4, 50.4, 51.0, 51.7, 52.8]"
+opus-7_opus56_grid_r1,senate_dem_share,dem_50.5,51.95312499999999,"[50.3, 51.3, 51.9, 52.6, 53.7]"
+opus-7_opus56_grid_r1,senate_dem_share,dem_53.0,54.315625,"[52.5, 53.6, 54.3, 55.0, 56.2]"
+opus-7_opus56_grid_r1,senate_dem_share,dem_56.0,57.153125,"[55.1, 56.4, 57.1, 57.9, 59.3]"
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_44.0,86.0,0.86
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_47.0,85.0,0.85
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_49.5,84.0,0.84
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_50.5,80.0,0.8
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_53.0,78.0,0.78
+opus-7_opus56_grid_r1,ercot_pause_lifted,dem_56.0,76.0,0.76
+opus-7_opus56_grid_r1,special_session_data_centers,dem_44.0,10.0,0.1
+opus-7_opus56_grid_r1,special_session_data_centers,dem_47.0,11.0,0.11
+opus-7_opus56_grid_r1,special_session_data_centers,dem_49.5,12.0,0.12
+opus-7_opus56_grid_r1,special_session_data_centers,dem_50.5,15.0,0.15
+opus-7_opus56_grid_r1,special_session_data_centers,dem_53.0,16.0,0.16
+opus-7_opus56_grid_r1,special_session_data_centers,dem_56.0,17.0,0.17
+opus-7_opus56_grid_r2,senate_dem_share,dem_44.0,45.76875,"[43.9, 45.0, 45.7, 46.5, 47.8]"
+opus-7_opus56_grid_r2,senate_dem_share,dem_47.0,48.53125,"[46.8, 47.8, 48.5, 49.2, 50.4]"
+opus-7_opus56_grid_r2,senate_dem_share,dem_49.5,50.831250000000004,"[49.1, 50.1, 50.8, 51.5, 52.7]"
+opus-7_opus56_grid_r2,senate_dem_share,dem_50.5,51.73125,"[50.0, 51.0, 51.7, 52.4, 53.6]"
+opus-7_opus56_grid_r2,senate_dem_share,dem_53.0,54.053124999999994,"[52.1, 53.3, 54.0, 54.8, 56.1]"
+opus-7_opus56_grid_r2,senate_dem_share,dem_56.0,56.778125,"[54.5, 55.9, 56.8, 57.6, 59.1]"
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_44.0,86.0,0.86
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_47.0,85.0,0.85
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_49.5,84.0,0.84
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_50.5,79.0,0.79
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_53.0,78.0,0.78
+opus-7_opus56_grid_r2,ercot_pause_lifted,dem_56.0,76.0,0.76
+opus-7_opus56_grid_r2,special_session_data_centers,dem_44.0,10.0,0.1
+opus-7_opus56_grid_r2,special_session_data_centers,dem_47.0,11.0,0.11
+opus-7_opus56_grid_r2,special_session_data_centers,dem_49.5,12.0,0.12
+opus-7_opus56_grid_r2,special_session_data_centers,dem_50.5,17.0,0.17
+opus-7_opus56_grid_r2,special_session_data_centers,dem_53.0,17.0,0.17
+opus-7_opus56_grid_r2,special_session_data_centers,dem_56.0,18.0,0.18
+opus-7_opus56_alone_440_r1,senate_dem_share,dem_44.0,46.115625,"[44.3, 45.3, 46.0, 46.8, 48.3]"
+opus-7_opus56_alone_440_r1,ercot_pause_lifted,dem_44.0,80.0,0.8
+opus-7_opus56_alone_440_r1,special_session_data_centers,dem_44.0,9.0,0.09
+opus-7_opus56_alone_440_r2,senate_dem_share,dem_44.0,46.24687499999999,"[44.4, 45.5, 46.2, 46.9, 48.3]"
+opus-7_opus56_alone_440_r2,ercot_pause_lifted,dem_44.0,84.0,0.84
+opus-7_opus56_alone_440_r2,special_session_data_centers,dem_44.0,10.0,0.1
+opus-7_opus56_alone_470_r1,senate_dem_share,dem_47.0,48.515625,"[46.9, 47.9, 48.5, 49.1, 50.2]"
+opus-7_opus56_alone_470_r1,ercot_pause_lifted,dem_47.0,86.0,0.86
+opus-7_opus56_alone_470_r1,special_session_data_centers,dem_47.0,12.0,0.12
+opus-7_opus56_alone_470_r2,senate_dem_share,dem_47.0,48.43125,"[46.9, 47.8, 48.4, 49.0, 50.1]"
+opus-7_opus56_alone_470_r2,ercot_pause_lifted,dem_47.0,86.0,0.86
+opus-7_opus56_alone_470_r2,special_session_data_centers,dem_47.0,13.0,0.13
+opus-7_opus56_alone_495_r1,senate_dem_share,dem_49.5,51.215625,"[49.6, 50.6, 51.2, 51.8, 52.9]"
+opus-7_opus56_alone_495_r1,ercot_pause_lifted,dem_49.5,84.0,0.84
+opus-7_opus56_alone_495_r1,special_session_data_centers,dem_49.5,10.0,0.1
+opus-7_opus56_alone_495_r2,senate_dem_share,dem_49.5,50.715625,"[49.2, 50.1, 50.7, 51.3, 52.3]"
+opus-7_opus56_alone_495_r2,ercot_pause_lifted,dem_49.5,85.0,0.85
+opus-7_opus56_alone_495_r2,special_session_data_centers,dem_49.5,11.0,0.11
+opus-7_opus56_alone_505_r1,senate_dem_share,dem_50.5,51.65312500000001,"[50.2, 51.1, 51.6, 52.2, 53.2]"
+opus-7_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,80.0,0.8
+opus-7_opus56_alone_505_r1,special_session_data_centers,dem_50.5,10.0,0.1
+opus-7_opus56_alone_505_r2,senate_dem_share,dem_50.5,51.731249999999996,"[50.2, 51.1, 51.7, 52.3, 53.4]"
+opus-7_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,78.0,0.78
+opus-7_opus56_alone_505_r2,special_session_data_centers,dem_50.5,12.0,0.12
+opus-7_opus56_alone_530_r1,senate_dem_share,dem_53.0,54.26875,"[52.6, 53.6, 54.2, 54.9, 56.1]"
+opus-7_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,80.0,0.8
+opus-7_opus56_alone_530_r1,special_session_data_centers,dem_53.0,10.0,0.1
+opus-7_opus56_alone_530_r2,senate_dem_share,dem_53.0,53.915625000000006,"[52.2, 53.3, 53.9, 54.5, 55.7]"
+opus-7_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,80.0,0.8
+opus-7_opus56_alone_530_r2,special_session_data_centers,dem_53.0,10.0,0.1
+opus-7_opus56_alone_560_r1,senate_dem_share,dem_56.0,56.584374999999994,"[54.2, 55.8, 56.6, 57.4, 58.9]"
+opus-7_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,78.0,0.78
+opus-7_opus56_alone_560_r1,special_session_data_centers,dem_56.0,13.0,0.13
+opus-7_opus56_alone_560_r2,senate_dem_share,dem_56.0,56.668749999999996,"[54.2, 55.9, 56.7, 57.5, 59.0]"
+opus-7_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,77.0,0.77
+opus-7_opus56_alone_560_r2,special_session_data_centers,dem_56.0,11.0,0.11
+opus-9_opus56_grid_r1,senate_dem_share,dem_44.0,46.568749999999994,"[44.7, 45.8, 46.5, 47.3, 48.6]"
+opus-9_opus56_grid_r1,senate_dem_share,dem_47.0,49.415625000000006,"[47.6, 48.7, 49.4, 50.1, 51.3]"
+opus-9_opus56_grid_r1,senate_dem_share,dem_49.5,51.815625,"[50.0, 51.1, 51.8, 52.5, 53.7]"
+opus-9_opus56_grid_r1,senate_dem_share,dem_50.5,52.715625,"[50.9, 52.0, 52.7, 53.4, 54.6]"
+opus-9_opus56_grid_r1,senate_dem_share,dem_53.0,55.03750000000001,"[53.1, 54.3, 55.0, 55.8, 57.0]"
+opus-9_opus56_grid_r1,senate_dem_share,dem_56.0,57.81562500000001,"[55.7, 57.0, 57.8, 58.6, 60.0]"
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_44.0,86.0,0.86
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_47.0,85.0,0.85
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_49.5,83.0,0.83
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_50.5,67.0,0.67
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_53.0,64.0,0.64
+opus-9_opus56_grid_r1,ercot_pause_lifted,dem_56.0,61.0,0.61
+opus-9_opus56_grid_r1,special_session_data_centers,dem_44.0,9.0,0.09
+opus-9_opus56_grid_r1,special_session_data_centers,dem_47.0,10.0,0.1
+opus-9_opus56_grid_r1,special_session_data_centers,dem_49.5,11.0,0.11
+opus-9_opus56_grid_r1,special_session_data_centers,dem_50.5,27.0,0.27
+opus-9_opus56_grid_r1,special_session_data_centers,dem_53.0,28.000000000000004,0.28
+opus-9_opus56_grid_r1,special_session_data_centers,dem_56.0,28.000000000000004,0.28
+opus-9_opus56_grid_r2,senate_dem_share,dem_44.0,46.98437499999999,"[44.9, 46.1, 46.9, 47.8, 49.3]"
+opus-9_opus56_grid_r2,senate_dem_share,dem_47.0,49.66875,"[47.8, 48.9, 49.6, 50.4, 51.7]"
+opus-9_opus56_grid_r2,senate_dem_share,dem_49.5,51.915625000000006,"[50.1, 51.2, 51.9, 52.6, 53.8]"
+opus-9_opus56_grid_r2,senate_dem_share,dem_50.5,52.815625000000004,"[51.0, 52.1, 52.8, 53.5, 54.7]"
+opus-9_opus56_grid_r2,senate_dem_share,dem_53.0,55.11562500000001,"[53.2, 54.4, 55.1, 55.8, 57.1]"
+opus-9_opus56_grid_r2,senate_dem_share,dem_56.0,57.831250000000004,"[55.7, 57.0, 57.8, 58.6, 60.1]"
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_44.0,86.0,0.86
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_47.0,85.0,0.85
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_49.5,84.0,0.84
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_50.5,69.0,0.69
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_53.0,67.0,0.67
+opus-9_opus56_grid_r2,ercot_pause_lifted,dem_56.0,64.0,0.64
+opus-9_opus56_grid_r2,special_session_data_centers,dem_44.0,10.0,0.1
+opus-9_opus56_grid_r2,special_session_data_centers,dem_47.0,11.0,0.11
+opus-9_opus56_grid_r2,special_session_data_centers,dem_49.5,12.0,0.12
+opus-9_opus56_grid_r2,special_session_data_centers,dem_50.5,25.0,0.25
+opus-9_opus56_grid_r2,special_session_data_centers,dem_53.0,26.0,0.26
+opus-9_opus56_grid_r2,special_session_data_centers,dem_56.0,26.0,0.26
+opus-9_opus56_alone_440_r1,senate_dem_share,dem_44.0,46.946875,"[45.0, 46.1, 46.9, 47.7, 49.1]"
+opus-9_opus56_alone_440_r1,ercot_pause_lifted,dem_44.0,87.0,0.87
+opus-9_opus56_alone_440_r1,special_session_data_centers,dem_44.0,10.0,0.1
+opus-9_opus56_alone_440_r2,senate_dem_share,dem_44.0,46.98437499999999,"[44.9, 46.1, 46.9, 47.8, 49.3]"
+opus-9_opus56_alone_440_r2,ercot_pause_lifted,dem_44.0,87.0,0.87
+opus-9_opus56_alone_440_r2,special_session_data_centers,dem_44.0,12.0,0.12
+opus-9_opus56_alone_470_r1,senate_dem_share,dem_47.0,49.46875000000001,"[47.6, 48.7, 49.4, 50.2, 51.5]"
+opus-9_opus56_alone_470_r1,ercot_pause_lifted,dem_47.0,86.0,0.86
+opus-9_opus56_alone_470_r1,special_session_data_centers,dem_47.0,11.0,0.11
+opus-9_opus56_alone_470_r2,senate_dem_share,dem_47.0,49.515625,"[47.7, 48.8, 49.5, 50.2, 51.4]"
+opus-9_opus56_alone_470_r2,ercot_pause_lifted,dem_47.0,88.0,0.88
+opus-9_opus56_alone_470_r2,special_session_data_centers,dem_47.0,9.0,0.09
+opus-9_opus56_alone_495_r1,senate_dem_share,dem_49.5,51.66875,"[50.0, 51.0, 51.6, 52.3, 53.5]"
+opus-9_opus56_alone_495_r1,ercot_pause_lifted,dem_49.5,80.0,0.8
+opus-9_opus56_alone_495_r1,special_session_data_centers,dem_49.5,12.0,0.12
+opus-9_opus56_alone_495_r2,senate_dem_share,dem_49.5,51.76875,"[50.1, 51.1, 51.7, 52.4, 53.6]"
+opus-9_opus56_alone_495_r2,ercot_pause_lifted,dem_49.5,83.0,0.83
+opus-9_opus56_alone_495_r2,special_session_data_centers,dem_49.5,11.0,0.11
+opus-9_opus56_alone_505_r1,senate_dem_share,dem_50.5,52.815625000000004,"[51.0, 52.1, 52.8, 53.5, 54.7]"
+opus-9_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,70.0,0.7
+opus-9_opus56_alone_505_r1,special_session_data_centers,dem_50.5,13.0,0.13
+opus-9_opus56_alone_505_r2,senate_dem_share,dem_50.5,52.268750000000004,"[50.7, 51.6, 52.2, 52.9, 54.0]"
+opus-9_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,70.0,0.7
+opus-9_opus56_alone_505_r2,special_session_data_centers,dem_50.5,15.0,0.15
+opus-9_opus56_alone_530_r1,senate_dem_share,dem_53.0,55.03125000000001,"[53.0, 54.2, 55.0, 55.8, 57.2]"
+opus-9_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,60.0,0.6
+opus-9_opus56_alone_530_r1,special_session_data_centers,dem_53.0,14.000000000000002,0.14
+opus-9_opus56_alone_530_r2,senate_dem_share,dem_53.0,54.96875000000001,"[53.0, 54.2, 54.9, 55.7, 57.1]"
+opus-9_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,62.0,0.62
+opus-9_opus56_alone_530_r2,special_session_data_centers,dem_53.0,19.0,0.19
+opus-9_opus56_alone_560_r1,senate_dem_share,dem_56.0,57.0375,"[54.7, 56.2, 57.0, 57.9, 59.4]"
+opus-9_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,55.00000000000001,0.55
+opus-9_opus56_alone_560_r1,special_session_data_centers,dem_56.0,16.0,0.16
+opus-9_opus56_alone_560_r2,senate_dem_share,dem_56.0,57.33125,"[54.9, 56.4, 57.3, 58.2, 59.9]"
+opus-9_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,57.99999999999999,0.58
+opus-9_opus56_alone_560_r2,special_session_data_centers,dem_56.0,16.0,0.16
+opus-10_opus56_grid_r1,senate_dem_share,dem_44.0,46.36875,"[44.5, 45.6, 46.3, 47.1, 48.4]"
+opus-10_opus56_grid_r1,senate_dem_share,dem_47.0,49.16875,"[47.5, 48.5, 49.1, 49.8, 51.0]"
+opus-10_opus56_grid_r1,senate_dem_share,dem_49.5,51.53124999999999,"[49.9, 50.9, 51.5, 52.1, 53.3]"
+opus-10_opus56_grid_r1,senate_dem_share,dem_50.5,52.43125,"[50.8, 51.8, 52.4, 53.0, 54.2]"
+opus-10_opus56_grid_r1,senate_dem_share,dem_53.0,54.76875,"[53.0, 54.1, 54.7, 55.4, 56.7]"
+opus-10_opus56_grid_r1,senate_dem_share,dem_56.0,57.584375,"[55.6, 56.8, 57.5, 58.3, 59.8]"
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_44.0,82.0,0.82
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_47.0,81.0,0.81
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_49.5,79.0,0.79
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_50.5,66.0,0.66
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_53.0,64.0,0.64
+opus-10_opus56_grid_r1,ercot_pause_lifted,dem_56.0,62.0,0.62
+opus-10_opus56_grid_r1,special_session_data_centers,dem_44.0,8.0,0.08
+opus-10_opus56_grid_r1,special_session_data_centers,dem_47.0,9.0,0.09
+opus-10_opus56_grid_r1,special_session_data_centers,dem_49.5,10.0,0.1
+opus-10_opus56_grid_r1,special_session_data_centers,dem_50.5,19.0,0.19
+opus-10_opus56_grid_r1,special_session_data_centers,dem_53.0,20.0,0.2
+opus-10_opus56_grid_r1,special_session_data_centers,dem_56.0,21.0,0.21
+opus-10_opus56_grid_r2,senate_dem_share,dem_44.0,46.284375,"[44.4, 45.5, 46.2, 47.0, 48.4]"
+opus-10_opus56_grid_r2,senate_dem_share,dem_47.0,49.13125000000001,"[47.4, 48.4, 49.1, 49.8, 51.0]"
+opus-10_opus56_grid_r2,senate_dem_share,dem_49.5,51.43125,"[49.7, 50.7, 51.4, 52.1, 53.3]"
+opus-10_opus56_grid_r2,senate_dem_share,dem_50.5,52.331250000000004,"[50.6, 51.6, 52.3, 53.0, 54.2]"
+opus-10_opus56_grid_r2,senate_dem_share,dem_53.0,54.653125,"[52.7, 53.9, 54.6, 55.4, 56.7]"
+opus-10_opus56_grid_r2,senate_dem_share,dem_56.0,57.45312499999999,"[55.2, 56.6, 57.4, 58.3, 59.8]"
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_44.0,82.0,0.82
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_47.0,81.0,0.81
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_49.5,79.0,0.79
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_50.5,66.0,0.66
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_53.0,64.0,0.64
+opus-10_opus56_grid_r2,ercot_pause_lifted,dem_56.0,62.0,0.62
+opus-10_opus56_grid_r2,special_session_data_centers,dem_44.0,9.0,0.09
+opus-10_opus56_grid_r2,special_session_data_centers,dem_47.0,10.0,0.1
+opus-10_opus56_grid_r2,special_session_data_centers,dem_49.5,11.0,0.11
+opus-10_opus56_grid_r2,special_session_data_centers,dem_50.5,16.0,0.16
+opus-10_opus56_grid_r2,special_session_data_centers,dem_53.0,17.0,0.17
+opus-10_opus56_grid_r2,special_session_data_centers,dem_56.0,18.0,0.18
+opus-10_opus56_alone_440_r1,senate_dem_share,dem_44.0,46.36875,"[44.5, 45.6, 46.3, 47.1, 48.4]"
+opus-10_opus56_alone_440_r1,ercot_pause_lifted,dem_44.0,82.0,0.82
+opus-10_opus56_alone_440_r1,special_session_data_centers,dem_44.0,9.0,0.09
+opus-10_opus56_alone_440_r2,senate_dem_share,dem_44.0,46.284375000000004,"[44.7, 45.6, 46.2, 46.9, 48.1]"
+opus-10_opus56_alone_440_r2,ercot_pause_lifted,dem_44.0,86.0,0.86
+opus-10_opus56_alone_440_r2,special_session_data_centers,dem_44.0,11.0,0.11
+opus-10_opus56_alone_470_r1,senate_dem_share,dem_47.0,49.131249999999994,"[47.6, 48.5, 49.1, 49.7, 50.8]"
+opus-10_opus56_alone_470_r1,ercot_pause_lifted,dem_47.0,80.0,0.8
+opus-10_opus56_alone_470_r1,special_session_data_centers,dem_47.0,11.0,0.11
+opus-10_opus56_alone_470_r2,senate_dem_share,dem_47.0,49.215624999999996,"[47.7, 48.6, 49.2, 49.8, 50.8]"
+opus-10_opus56_alone_470_r2,ercot_pause_lifted,dem_47.0,80.0,0.8
+opus-10_opus56_alone_470_r2,special_session_data_centers,dem_47.0,10.0,0.1
+opus-10_opus56_alone_495_r1,senate_dem_share,dem_49.5,51.43125,"[49.9, 50.8, 51.4, 52.0, 53.1]"
+opus-10_opus56_alone_495_r1,ercot_pause_lifted,dem_49.5,80.0,0.8
+opus-10_opus56_alone_495_r1,special_session_data_centers,dem_49.5,10.0,0.1
+opus-10_opus56_alone_495_r2,senate_dem_share,dem_49.5,51.215624999999996,"[49.7, 50.6, 51.2, 51.8, 52.8]"
+opus-10_opus56_alone_495_r2,ercot_pause_lifted,dem_49.5,81.0,0.81
+opus-10_opus56_alone_495_r2,special_session_data_centers,dem_49.5,10.0,0.1
+opus-10_opus56_alone_505_r1,senate_dem_share,dem_50.5,52.315625000000004,"[50.5, 51.6, 52.3, 53.0, 54.2]"
+opus-10_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,67.0,0.67
+opus-10_opus56_alone_505_r1,special_session_data_centers,dem_50.5,11.0,0.11
+opus-10_opus56_alone_505_r2,senate_dem_share,dem_50.5,52.53125,"[51.0, 51.9, 52.5, 53.1, 54.2]"
+opus-10_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,67.0,0.67
+opus-10_opus56_alone_505_r2,special_session_data_centers,dem_50.5,12.0,0.12
+opus-10_opus56_alone_530_r1,senate_dem_share,dem_53.0,54.59375,"[52.7, 53.8, 54.6, 55.3, 56.6]"
+opus-10_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,66.0,0.66
+opus-10_opus56_alone_530_r1,special_session_data_centers,dem_53.0,12.0,0.12
+opus-10_opus56_alone_530_r2,senate_dem_share,dem_53.0,54.73125,"[52.9, 54.0, 54.7, 55.4, 56.7]"
+opus-10_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,66.0,0.66
+opus-10_opus56_alone_530_r2,special_session_data_centers,dem_53.0,13.0,0.13
+opus-10_opus56_alone_560_r1,senate_dem_share,dem_56.0,56.96875,"[54.3, 56.1, 57.0, 57.9, 59.5]"
+opus-10_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,70.0,0.7
+opus-10_opus56_alone_560_r1,special_session_data_centers,dem_56.0,16.0,0.16
+opus-10_opus56_alone_560_r2,senate_dem_share,dem_56.0,57.20000000000001,"[54.7, 56.3, 57.2, 58.1, 59.7]"
+opus-10_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,60.0,0.6
+opus-10_opus56_alone_560_r2,special_session_data_centers,dem_56.0,14.000000000000002,0.14
+sol-1_opus56_grid_r1,senate_dem_share,dem_44.0,46.384375,"[44.3, 45.5, 46.3, 47.2, 48.7]"
+sol-1_opus56_grid_r1,senate_dem_share,dem_47.0,48.984375,"[47.1, 48.2, 48.9, 49.7, 51.1]"
+sol-1_opus56_grid_r1,senate_dem_share,dem_49.5,51.23125,"[49.4, 50.5, 51.2, 51.9, 53.2]"
+sol-1_opus56_grid_r1,senate_dem_share,dem_50.5,52.13125000000001,"[50.3, 51.4, 52.1, 52.8, 54.1]"
+sol-1_opus56_grid_r1,senate_dem_share,dem_53.0,54.393750000000004,"[52.4, 53.6, 54.4, 55.1, 56.5]"
+sol-1_opus56_grid_r1,senate_dem_share,dem_56.0,57.16875,"[54.9, 56.3, 57.1, 58.0, 59.6]"
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_44.0,86.0,0.86
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_47.0,85.0,0.85
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_49.5,83.0,0.83
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_50.5,70.0,0.7
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_53.0,68.0,0.68
+sol-1_opus56_grid_r1,ercot_pause_lifted,dem_56.0,66.0,0.66
+sol-1_opus56_grid_r1,special_session_data_centers,dem_44.0,10.0,0.1
+sol-1_opus56_grid_r1,special_session_data_centers,dem_47.0,11.0,0.11
+sol-1_opus56_grid_r1,special_session_data_centers,dem_49.5,12.0,0.12
+sol-1_opus56_grid_r1,special_session_data_centers,dem_50.5,20.0,0.2
+sol-1_opus56_grid_r1,special_session_data_centers,dem_53.0,21.0,0.21
+sol-1_opus56_grid_r1,special_session_data_centers,dem_56.0,22.0,0.22
+sol-1_opus56_grid_r2,senate_dem_share,dem_44.0,46.484375,"[44.3, 45.6, 46.4, 47.3, 48.9]"
+sol-1_opus56_grid_r2,senate_dem_share,dem_47.0,49.162499999999994,"[47.2, 48.3, 49.1, 49.9, 51.4]"
+sol-1_opus56_grid_r2,senate_dem_share,dem_49.5,51.384375,"[49.5, 50.6, 51.3, 52.1, 53.5]"
+sol-1_opus56_grid_r2,senate_dem_share,dem_50.5,52.26875,"[50.3, 51.5, 52.2, 53.0, 54.4]"
+sol-1_opus56_grid_r2,senate_dem_share,dem_53.0,54.53124999999999,"[52.4, 53.7, 54.5, 55.3, 56.8]"
+sol-1_opus56_grid_r2,senate_dem_share,dem_56.0,57.231249999999996,"[54.8, 56.3, 57.2, 58.1, 59.8]"
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_44.0,83.0,0.83
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_47.0,82.0,0.82
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_49.5,80.0,0.8
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_50.5,65.0,0.65
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_53.0,63.0,0.63
+sol-1_opus56_grid_r2,ercot_pause_lifted,dem_56.0,61.0,0.61
+sol-1_opus56_grid_r2,special_session_data_centers,dem_44.0,10.0,0.1
+sol-1_opus56_grid_r2,special_session_data_centers,dem_47.0,11.0,0.11
+sol-1_opus56_grid_r2,special_session_data_centers,dem_49.5,13.0,0.13
+sol-1_opus56_grid_r2,special_session_data_centers,dem_50.5,23.0,0.23
+sol-1_opus56_grid_r2,special_session_data_centers,dem_53.0,24.0,0.24
+sol-1_opus56_grid_r2,special_session_data_centers,dem_56.0,25.0,0.25
+sol-1_opus56_alone_440_r1,senate_dem_share,dem_44.0,46.99999999999999,"[45.0, 46.1, 46.9, 47.8, 49.3]"
+sol-1_opus56_alone_440_r1,ercot_pause_lifted,dem_44.0,82.0,0.82
+sol-1_opus56_alone_440_r1,special_session_data_centers,dem_44.0,10.0,0.1
+sol-1_opus56_alone_440_r2,senate_dem_share,dem_44.0,46.8,"[45.0, 46.0, 46.7, 47.5, 48.9]"
+sol-1_opus56_alone_440_r2,ercot_pause_lifted,dem_44.0,84.0,0.84
+sol-1_opus56_alone_440_r2,special_session_data_centers,dem_44.0,16.0,0.16
+sol-1_opus56_alone_470_r1,senate_dem_share,dem_47.0,49.16875,"[47.5, 48.5, 49.1, 49.8, 51.0]"
+sol-1_opus56_alone_470_r1,ercot_pause_lifted,dem_47.0,80.0,0.8
+sol-1_opus56_alone_470_r1,special_session_data_centers,dem_47.0,16.0,0.16
+sol-1_opus56_alone_470_r2,senate_dem_share,dem_47.0,49.13125000000001,"[47.4, 48.4, 49.1, 49.8, 51.0]"
+sol-1_opus56_alone_470_r2,ercot_pause_lifted,dem_47.0,82.0,0.82
+sol-1_opus56_alone_470_r2,special_session_data_centers,dem_47.0,11.0,0.11
+sol-1_opus56_alone_495_r1,senate_dem_share,dem_49.5,51.331250000000004,"[49.7, 50.7, 51.3, 51.9, 53.1]"
+sol-1_opus56_alone_495_r1,ercot_pause_lifted,dem_49.5,84.0,0.84
+sol-1_opus56_alone_495_r1,special_session_data_centers,dem_49.5,12.0,0.12
+sol-1_opus56_alone_495_r2,senate_dem_share,dem_49.5,51.53125000000001,"[50.0, 50.9, 51.5, 52.1, 53.2]"
+sol-1_opus56_alone_495_r2,ercot_pause_lifted,dem_49.5,80.0,0.8
+sol-1_opus56_alone_495_r2,special_session_data_centers,dem_49.5,13.0,0.13
+sol-1_opus56_alone_505_r1,senate_dem_share,dem_50.5,52.46874999999999,"[50.8, 51.8, 52.4, 53.1, 54.3]"
+sol-1_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,66.0,0.66
+sol-1_opus56_alone_505_r1,special_session_data_centers,dem_50.5,14.000000000000002,0.14
+sol-1_opus56_alone_505_r2,senate_dem_share,dem_50.5,52.584375,"[50.9, 51.9, 52.5, 53.2, 54.5]"
+sol-1_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,73.0,0.73
+sol-1_opus56_alone_505_r2,special_session_data_centers,dem_50.5,15.0,0.15
+sol-1_opus56_alone_530_r1,senate_dem_share,dem_53.0,54.931250000000006,"[53.1, 54.2, 54.9, 55.6, 56.9]"
+sol-1_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,68.0,0.68
+sol-1_opus56_alone_530_r1,special_session_data_centers,dem_53.0,17.0,0.17
+sol-1_opus56_alone_530_r2,senate_dem_share,dem_53.0,54.931250000000006,"[53.1, 54.2, 54.9, 55.6, 56.9]"
+sol-1_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,64.0,0.64
+sol-1_opus56_alone_530_r2,special_session_data_centers,dem_53.0,17.0,0.17
+sol-1_opus56_alone_560_r1,senate_dem_share,dem_56.0,57.315625,"[54.9, 56.4, 57.3, 58.2, 59.8]"
+sol-1_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,66.0,0.66
+sol-1_opus56_alone_560_r1,special_session_data_centers,dem_56.0,17.0,0.17
+sol-1_opus56_alone_560_r2,senate_dem_share,dem_56.0,57.353125,"[55.0, 56.5, 57.3, 58.2, 59.8]"
+sol-1_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,60.0,0.6
+sol-1_opus56_alone_560_r2,special_session_data_centers,dem_56.0,19.0,0.19
+sol-2_opus56_grid_r1,senate_dem_share,dem_44.0,46.253125,"[44.3, 45.5, 46.2, 47.0, 48.3]"
+sol-2_opus56_grid_r1,senate_dem_share,dem_47.0,48.93125,"[47.2, 48.2, 48.9, 49.6, 50.8]"
+sol-2_opus56_grid_r1,senate_dem_share,dem_49.5,51.16875,"[49.5, 50.5, 51.1, 51.8, 53.0]"
+sol-2_opus56_grid_r1,senate_dem_share,dem_50.5,52.068749999999994,"[50.4, 51.4, 52.0, 52.7, 53.9]"
+sol-2_opus56_grid_r1,senate_dem_share,dem_53.0,54.346875000000004,"[52.6, 53.6, 54.3, 55.0, 56.3]"
+sol-2_opus56_grid_r1,senate_dem_share,dem_56.0,57.084375,"[55.1, 56.3, 57.0, 57.8, 59.3]"
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_44.0,81.0,0.81
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_47.0,81.0,0.81
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_49.5,80.0,0.8
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_50.5,69.0,0.69
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_53.0,67.0,0.67
+sol-2_opus56_grid_r1,ercot_pause_lifted,dem_56.0,65.0,0.65
+sol-2_opus56_grid_r1,special_session_data_centers,dem_44.0,9.0,0.09
+sol-2_opus56_grid_r1,special_session_data_centers,dem_47.0,9.0,0.09
+sol-2_opus56_grid_r1,special_session_data_centers,dem_49.5,10.0,0.1
+sol-2_opus56_grid_r1,special_session_data_centers,dem_50.5,26.0,0.26
+sol-2_opus56_grid_r1,special_session_data_centers,dem_53.0,27.0,0.27
+sol-2_opus56_grid_r1,special_session_data_centers,dem_56.0,27.0,0.27
+sol-2_opus56_grid_r2,senate_dem_share,dem_44.0,46.23124999999999,"[44.3, 45.4, 46.2, 47.0, 48.3]"
+sol-2_opus56_grid_r2,senate_dem_share,dem_47.0,48.99375,"[47.2, 48.2, 49.0, 49.7, 50.9]"
+sol-2_opus56_grid_r2,senate_dem_share,dem_49.5,51.231249999999996,"[49.5, 50.5, 51.2, 51.9, 53.1]"
+sol-2_opus56_grid_r2,senate_dem_share,dem_50.5,52.13125000000001,"[50.4, 51.4, 52.1, 52.8, 54.0]"
+sol-2_opus56_grid_r2,senate_dem_share,dem_53.0,54.45312500000001,"[52.5, 53.7, 54.4, 55.2, 56.5]"
+sol-2_opus56_grid_r2,senate_dem_share,dem_56.0,57.178125,"[54.9, 56.3, 57.2, 58.0, 59.5]"
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_44.0,79.0,0.79
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_47.0,78.0,0.78
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_49.5,77.0,0.77
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_50.5,66.0,0.66
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_53.0,64.0,0.64
+sol-2_opus56_grid_r2,ercot_pause_lifted,dem_56.0,62.0,0.62
+sol-2_opus56_grid_r2,special_session_data_centers,dem_44.0,10.0,0.1
+sol-2_opus56_grid_r2,special_session_data_centers,dem_47.0,11.0,0.11
+sol-2_opus56_grid_r2,special_session_data_centers,dem_49.5,12.0,0.12
+sol-2_opus56_grid_r2,special_session_data_centers,dem_50.5,23.0,0.23
+sol-2_opus56_grid_r2,special_session_data_centers,dem_53.0,24.0,0.24
+sol-2_opus56_grid_r2,special_session_data_centers,dem_56.0,25.0,0.25
+sol-2_opus56_alone_440_r1,senate_dem_share,dem_44.0,46.115625,"[44.3, 45.3, 46.0, 46.8, 48.3]"
+sol-2_opus56_alone_440_r1,ercot_pause_lifted,dem_44.0,85.0,0.85
+sol-2_opus56_alone_440_r1,special_session_data_centers,dem_44.0,8.0,0.08
+sol-2_opus56_alone_440_r2,senate_dem_share,dem_44.0,46.384375,"[44.6, 45.6, 46.3, 47.1, 48.4]"
+sol-2_opus56_alone_440_r2,ercot_pause_lifted,dem_44.0,83.0,0.83
+sol-2_opus56_alone_440_r2,special_session_data_centers,dem_44.0,10.0,0.1
+sol-2_opus56_alone_470_r1,senate_dem_share,dem_47.0,49.26875,"[47.6, 48.6, 49.2, 49.9, 51.1]"
+sol-2_opus56_alone_470_r1,ercot_pause_lifted,dem_47.0,86.0,0.86
+sol-2_opus56_alone_470_r1,special_session_data_centers,dem_47.0,11.0,0.11
+sol-2_opus56_alone_470_r2,senate_dem_share,dem_47.0,49.13125,"[47.5, 48.4, 49.1, 49.8, 50.9]"
+sol-2_opus56_alone_470_r2,ercot_pause_lifted,dem_47.0,86.0,0.86
+sol-2_opus56_alone_470_r2,special_session_data_centers,dem_47.0,11.0,0.11
+sol-2_opus56_alone_495_r1,senate_dem_share,dem_49.5,51.315625,"[49.7, 50.7, 51.3, 51.9, 53.0]"
+sol-2_opus56_alone_495_r1,ercot_pause_lifted,dem_49.5,79.0,0.79
+sol-2_opus56_alone_495_r1,special_session_data_centers,dem_49.5,12.0,0.12
+sol-2_opus56_alone_495_r2,senate_dem_share,dem_49.5,51.23125,"[49.7, 50.6, 51.2, 51.8, 52.9]"
+sol-2_opus56_alone_495_r2,ercot_pause_lifted,dem_49.5,77.0,0.77
+sol-2_opus56_alone_495_r2,special_session_data_centers,dem_49.5,12.0,0.12
+sol-2_opus56_alone_505_r1,senate_dem_share,dem_50.5,52.184375,"[50.6, 51.5, 52.1, 52.8, 54.0]"
+sol-2_opus56_alone_505_r1,ercot_pause_lifted,dem_50.5,60.0,0.6
+sol-2_opus56_alone_505_r1,special_session_data_centers,dem_50.5,20.0,0.2
+sol-2_opus56_alone_505_r2,senate_dem_share,dem_50.5,52.368750000000006,"[50.7, 51.7, 52.3, 53.0, 54.2]"
+sol-2_opus56_alone_505_r2,ercot_pause_lifted,dem_50.5,69.0,0.69
+sol-2_opus56_alone_505_r2,special_session_data_centers,dem_50.5,16.0,0.16
+sol-2_opus56_alone_530_r1,senate_dem_share,dem_53.0,54.415625000000006,"[52.3, 53.6, 54.4, 55.2, 56.6]"
+sol-2_opus56_alone_530_r1,ercot_pause_lifted,dem_53.0,60.0,0.6
+sol-2_opus56_alone_530_r1,special_session_data_centers,dem_53.0,17.0,0.17
+sol-2_opus56_alone_530_r2,senate_dem_share,dem_53.0,54.384375,"[52.5, 53.6, 54.3, 55.1, 56.5]"
+sol-2_opus56_alone_530_r2,ercot_pause_lifted,dem_53.0,60.0,0.6
+sol-2_opus56_alone_530_r2,special_session_data_centers,dem_53.0,16.0,0.16
+sol-2_opus56_alone_560_r1,senate_dem_share,dem_56.0,56.821875,"[54.3, 56.0, 56.8, 57.7, 59.3]"
+sol-2_opus56_alone_560_r1,ercot_pause_lifted,dem_56.0,57.99999999999999,0.58
+sol-2_opus56_alone_560_r1,special_session_data_centers,dem_56.0,17.0,0.17
+sol-2_opus56_alone_560_r2,senate_dem_share,dem_56.0,56.98437500000001,"[54.5, 56.1, 57.0, 57.9, 59.4]"
+sol-2_opus56_alone_560_r2,ercot_pause_lifted,dem_56.0,60.0,0.6
+sol-2_opus56_alone_560_r2,special_session_data_centers,dem_56.0,19.0,0.19
